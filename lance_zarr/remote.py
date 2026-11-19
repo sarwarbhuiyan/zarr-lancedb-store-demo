@@ -13,7 +13,9 @@ which costs a storage round trip on every read; a request for a pinned version s
 Two REST behaviours shape the code: a take returns rows sorted by row ID rather than in request
 order, so results are matched back by `_rowid`; and a take on a Blob V2 column returns the blob
 descriptors, not the bytes. Blob tables are therefore read through remote `BlobFile` handles, one
-REST request per byte range, served by the query node without the plan executor's cache (ENT-3100).
+REST request per byte range. Before Enterprise v1.13 the query node serves those ranges without the
+plan executor's cache; from v1.13 the plan executor serves them and caches bytes stored in Lance,
+while external references (lance_zarr.references) are never cached.
 """
 
 from __future__ import annotations
@@ -28,7 +30,8 @@ from zarr.abc.store import ByteRequest, OffsetByteRequest, RangeByteRequest, Sto
 from zarr.core.buffer import Buffer, BufferPrototype
 
 from lance_zarr.batching import TickBatcher
-from lance_zarr.store import _blob_range, _slice
+from lance_zarr.store import (SHARD_INDEX_COLUMNS, _blob_range, _slice, shard_index_answer,
+                              shard_index_entries)
 from lance_zarr.tensor_store import LanceTensorStore
 
 DEFAULT_REGION = "us-east-1"
@@ -111,6 +114,10 @@ class LanceDBStore(Store):
         except ValueError as e:
             raise FileNotFoundError(f"table {database}/{table} does not exist") from e
         self._blob = "value" in self._tbl.blob_columns()
+        # A reference table built with offsets="per_shard" (lance_zarr.references) carries each shard's index.
+        self._has_shard_index = all(c in self._tbl.schema.names for c in SHARD_INDEX_COLUMNS)
+        self._shard_indexes: dict = {}
+        self.shard_index_hits = 0
         if self._blob and (use_lsm or not self.read_only):
             raise NotImplementedError("Blob V2 value columns are read-only through this store")
         if self._blob and key_lookup == "index":
@@ -139,8 +146,12 @@ class LanceDBStore(Store):
                 self._index = {}
                 self.version = self._tbl.version
                 return
-            keys = scan_with_row_ids(self._tbl, ["key"])
+            extra = SHARD_INDEX_COLUMNS if self._has_shard_index else []
+            keys = scan_with_row_ids(self._tbl, ["key"] + extra)
             self._index = dict(zip(keys.column("key").to_pylist(), keys.column("_rowid").to_pylist()))
+            if extra:
+                self._shard_indexes = shard_index_entries(
+                    keys.column("key").to_pylist(), *(keys.column(c).to_pylist() for c in extra))
             if self._blob:
                 # One handle per row, opened once; each knows its blob's size for suffix ranges.
                 files = self._tbl.fetch_blob_files("value", list(self._index.values()))
@@ -181,6 +192,10 @@ class LanceDBStore(Store):
             return None if v is _DELETED else prototype.buffer.from_bytes(_slice(v, byte_range))
         if self.key_lookup == "map" and key not in self._index:
             return None
+        index = shard_index_answer(self._shard_indexes.get(key), byte_range)
+        if index is not None:  # zarr's shard-index read, answered from the key map without a request
+            self.shard_index_hits += 1
+            return prototype.buffer.from_bytes(index)
         data = await self._batcher.submit((key, byte_range))
         return None if data is None else prototype.buffer.from_bytes(data)
 

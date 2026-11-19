@@ -1,0 +1,98 @@
+[
+  {
+    "layout": "zarr_sharded",
+    "workload": "aoi_20x_100px_all_dates",
+    "median_s": 1.789,
+    "store_gets": 699,
+    "ranged_gets": 696,
+    "mb_from_store": 192.9
+  },
+  {
+    "layout": "zarr_sharded",
+    "workload": "patches_128x_32px_one_date",
+    "median_s": 7.109,
+    "store_gets": 290,
+    "ranged_gets": 287,
+    "mb_from_store": 36.3
+  },
+  {
+    "layout": "zarr_sharded",
+    "workload": "full_date_14x1024x1024",
+    "median_s": 0.117,
+    "store_gets": 7,
+    "ranged_gets": 0,
+    "mb_from_store": 17.5
+  },
+  {
+    "layout": "lance_ref_sharded",
+    "workload": "aoi_20x_100px_all_dates",
+    "median_s": 2.087,
+    "store_gets": 699,
+    "ranged_gets": 696,
+    "mb_from_store": 192.9
+  },
+  {
+    "layout": "lance_ref_sharded",
+    "workload": "patches_128x_32px_one_date",
+    "median_s": 6.98,
+    "store_gets": 290,
+    "ranged_gets": 287,
+    "mb_from_store": 36.3
+  },
+  {
+    "layout": "lance_ref_sharded",
+    "workload": "full_date_14x1024x1024",
+    "median_s": 0.132,
+    "store_gets": 7,
+    "ranged_gets": 0,
+    "mb_from_store": 17.5
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "workload": "aoi_20x_100px_all_dates",
+    "median_s": 1.317,
+    "store_gets": 1359,
+    "ranged_gets": 0,
+    "mb_from_store": 92.6
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "workload": "patches_128x_32px_one_date",
+    "median_s": 3.634,
+    "store_gets": 284,
+    "ranged_gets": 0,
+    "mb_from_store": 19.2
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "workload": "full_date_14x1024x1024",
+    "median_s": 0.211,
+    "store_gets": 259,
+    "ranged_gets": 0,
+    "mb_from_store": 17.5
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "workload": "aoi_20x_100px_all_dates",
+    "median_s": 1.565,
+    "store_gets": 699,
+    "ranged_gets": 696,
+    "mb_from_store": 192.9
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "workload": "patches_128x_32px_one_date",
+    "median_s": 3.846,
+    "store_gets": 290,
+    "ranged_gets": 287,
+    "mb_from_store": 36.3
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "workload": "full_date_14x1024x1024",
+    "median_s": 0.137,
+    "store_gets": 7,
+    "ranged_gets": 0,
+    "mb_from_store": 17.5
+  }
+]

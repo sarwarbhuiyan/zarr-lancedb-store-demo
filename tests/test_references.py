@@ -1,0 +1,81 @@
+"""Reference tables over an existing sharded Zarr store (lance_zarr.references), in every offsets mode."""
+
+from pathlib import Path
+
+import lance
+import numpy as np
+import pytest
+import zarr
+from zarr.codecs import BloscCodec
+
+from lance_zarr import LanceStore
+from lance_zarr.references import SourceChangedError, reference_zarr, update_references
+
+SHAPE, CHUNKS, SHARDS = (3, 2, 128, 128), (1, 2, 32, 32), (1, 2, 64, 64)
+
+
+def _cube(t0: int, n: int) -> np.ndarray:
+    rng = np.random.default_rng(t0)
+    base = np.kron(rng.integers(100, 5000, size=(n, 2, 8, 8)), np.ones((1, 1, 16, 16)))
+    return (base + rng.integers(0, 50, size=(n, 2, 128, 128))).astype("uint16")
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    root = tmp_path / "src.zarr"
+    group = zarr.open_group(zarr.storage.LocalStore(root), mode="w")
+    arr = group.create_array("reflectance", shape=SHAPE, chunks=CHUNKS, shards=SHARDS, dtype="uint16",
+                             compressors=BloscCodec(cname="zstd", clevel=5, shuffle="shuffle"))
+    arr[:] = _cube(0, SHAPE[0])
+    group.create_array("mask", shape=(128, 128), chunks=(64, 64), dtype="uint8")[:] = 1  # unsharded
+    return root
+
+
+def _read(table: Path, **kw):
+    store = LanceStore(str(table), read_only=True, **kw)
+    group = zarr.open_group(store, mode="r")
+    return group["reflectance"], group["mask"], store
+
+
+@pytest.mark.parametrize("key_lookup", ["map", "index"])
+@pytest.mark.parametrize("offsets", ["none", "per_chunk", "per_shard"])
+def test_reads_equal_source(source: Path, tmp_path: Path, offsets: str, key_lookup: str) -> None:
+    table = tmp_path / "ref.lance"
+    reference_zarr(zarr.storage.LocalStore(source), source.as_uri(), str(table), offsets=offsets)
+    expected = zarr.open_group(zarr.storage.LocalStore(source), mode="r")["reflectance"][:]
+    arr, mask, store = _read(table, key_lookup=key_lookup)
+    np.testing.assert_array_equal(arr[:], expected)
+    np.testing.assert_array_equal(arr[1, :, 10:50, 70:90], expected[1, :, 10:50, 70:90])  # partial shards
+    assert mask[:].min() == 1
+    keys = set(lance.dataset(str(table)).to_table(columns=["key"]).column("key").to_pylist())
+    if offsets == "per_chunk":
+        assert "reflectance/c/0/0/3/3" in keys and arr.chunks == CHUNKS and arr.shards is None
+    else:
+        assert "reflectance/c/0/0/1/1" in keys and arr.shards == SHARDS
+    if offsets == "per_shard":
+        assert store.stats.shard_index_hits > 0  # zarr's index reads never reached the shard objects
+
+
+@pytest.mark.parametrize("offsets", ["per_chunk", "per_shard"])
+def test_append_then_update_keeps_old_version(source: Path, tmp_path: Path, offsets: str) -> None:
+    table = tmp_path / "ref.lance"
+    ds = reference_zarr(zarr.storage.LocalStore(source), source.as_uri(), str(table), offsets=offsets)
+    before = ds.version
+    src = zarr.open_group(zarr.storage.LocalStore(source), mode="a")["reflectance"]
+    src.append(_cube(7, 1), axis=0)  # new shard objects, zarr.json rewritten in place
+    stats = update_references(zarr.storage.LocalStore(source), str(table))
+    assert stats["new_objects"] == (SHAPE[2] // SHARDS[2]) * (SHAPE[3] // SHARDS[3])
+    latest, _, _ = _read(table)
+    np.testing.assert_array_equal(latest[:], src[:])
+    old, _, _ = _read(table, version=before)
+    assert old.shape == SHAPE
+    np.testing.assert_array_equal(old[:], src[: SHAPE[0]])
+
+
+def test_update_refuses_in_place_rewrite(source: Path, tmp_path: Path) -> None:
+    table = tmp_path / "ref.lance"
+    reference_zarr(zarr.storage.LocalStore(source), source.as_uri(), str(table), offsets="per_chunk")
+    src = zarr.open_group(zarr.storage.LocalStore(source), mode="a")["reflectance"]
+    src[0] = _cube(99, 1)[0] * 2  # rewrites date 0's shards in place: their sizes change
+    with pytest.raises(SourceChangedError):
+        update_references(zarr.storage.LocalStore(source), str(table))

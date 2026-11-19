@@ -26,10 +26,15 @@ EMB_DIM = 64
 COMPRESSOR = BloscCodec(cname="zstd", clevel=5, shuffle="shuffle")
 ROOT = os.environ.get("BENCH_ROOT", os.path.expanduser("~/dev/zarr-lancedb-store-demo/data"))
 
-# MinIO direct (writes) and through toxiproxy (reads with injected latency)
-S3_DIRECT = os.environ.get("S3_DIRECT", "http://localhost:19000")
-S3_PROXY = os.environ.get("S3_PROXY", "http://localhost:19001")
-S3_KEY, S3_SECRET, S3_BUCKET, S3_REGION = "minioadmin", "minioadmin", "bench", "us-east-1"
+# MinIO direct (writes) and through toxiproxy (reads with injected latency). For real S3 set both
+# S3_DIRECT and S3_PROXY to "" (an empty endpoint means AWS, with credentials from the environment
+# or the instance role), plus S3_BUCKET, S3_REGION and optionally S3_PREFIX (a key prefix, "dir/").
+S3_DIRECT = os.environ.get("S3_DIRECT", "http://localhost:19000") or None
+S3_PROXY = os.environ.get("S3_PROXY", "http://localhost:19001") or None
+S3_BUCKET = os.environ.get("S3_BUCKET", "bench")
+S3_REGION = os.environ.get("S3_REGION", "us-east-1")
+S3_PREFIX = os.environ.get("S3_PREFIX", "")
+S3_KEY, S3_SECRET = "minioadmin", "minioadmin"  # MinIO only
 # LanceDB Enterprise serves tables at <root>/<database>/<table>.lance; with root s3://bench the
 # Lance layouts live in database LANCE_DB so the server sees them as tables.
 LANCE_DB = "zarr"
@@ -41,11 +46,13 @@ class Target:
     endpoint: str | None = None
 
     def lance_uri(self, layout: str) -> str:
-        return f"{ROOT}/{layout}.lance" if self.name == "local" else f"s3://{S3_BUCKET}/{LANCE_DB}/{layout}.lance"
+        return f"{ROOT}/{layout}.lance" if self.name == "local" else f"s3://{S3_BUCKET}/{S3_PREFIX}{LANCE_DB}/{layout}.lance"
 
     def lance_opts(self) -> dict | None:
         if self.name == "local":
             return None
+        if self.endpoint is None:
+            return {"aws_region": S3_REGION}
         return {
             "aws_access_key_id": S3_KEY, "aws_secret_access_key": S3_SECRET,
             "aws_endpoint": self.endpoint, "aws_region": S3_REGION, "allow_http": "true",
@@ -57,16 +64,22 @@ class Target:
             return zarr.storage.LocalStore(f"{ROOT}/{layout}.zarr", read_only=read_only)
         from obstore.store import S3Store
 
-        s3 = S3Store(
-            S3_BUCKET, prefix=f"{layout}.zarr", endpoint=self.endpoint, access_key_id=S3_KEY,
-            secret_access_key=S3_SECRET, region=S3_REGION, virtual_hosted_style_request=False,
-            client_options={"allow_http": True},
-        )
+        if self.endpoint is None:
+            s3 = S3Store(S3_BUCKET, prefix=f"{S3_PREFIX}{layout}.zarr", region=S3_REGION)
+        else:
+            s3 = S3Store(
+                S3_BUCKET, prefix=f"{layout}.zarr", endpoint=self.endpoint, access_key_id=S3_KEY,
+                secret_access_key=S3_SECRET, region=S3_REGION, virtual_hosted_style_request=False,
+                client_options={"allow_http": True},
+            )
         return zarr.storage.ObjectStore(s3, read_only=read_only)
 
     def icechunk_storage(self, layout: str):
         if self.name == "local":
             return icechunk.local_filesystem_storage(f"{ROOT}/{layout}.icechunk")
+        if self.endpoint is None:
+            return icechunk.s3_storage(bucket=S3_BUCKET, prefix=f"{S3_PREFIX}{layout}.icechunk", region=S3_REGION,
+                                       from_env=True)
         return icechunk.s3_storage(
             bucket=S3_BUCKET, prefix=f"{layout}.icechunk", endpoint_url=self.endpoint,
             access_key_id=S3_KEY, secret_access_key=S3_SECRET, region=S3_REGION,
@@ -141,10 +154,15 @@ LAYOUTS = {
     "zarr_small": "Zarr, 64 px chunks, blosc-zstd, one object per chunk",
     "lance_ref_small": "LanceStore referencing zarr_small's objects in place (Blob V2 external URIs)",
     "lance_ref_sharded": "LanceStore referencing zarr_sharded's objects in place (Blob V2 external URIs)",
+    # Offset layouts (lance_zarr.references): valid only for append-only sources, see that module.
+    "lance_ref_chunk_rows": "row per inner chunk of zarr_sharded, referencing its byte range in the shard",
+    "lance_ref_shard_rows": "row per zarr_sharded object plus each shard's index in the table",
 }
 # Reference layouts copy no chunk bytes: each row points at an object of this plain Zarr layout,
-# which must be built first.
-REFERENCED = {"lance_ref_small": "zarr_small", "lance_ref_sharded": "zarr_sharded"}
+# which must be built first, with this lance_zarr.references offsets mode.
+REFERENCED = {"lance_ref_small": "zarr_small", "lance_ref_sharded": "zarr_sharded",
+              "lance_ref_chunk_rows": "zarr_sharded", "lance_ref_shard_rows": "zarr_sharded"}
+REFERENCE_OFFSETS = {"lance_ref_chunk_rows": "per_chunk", "lance_ref_shard_rows": "per_shard"}
 
 
 # The same Lance tables read through LanceDB Enterprise (scripts/enterprise.sh) instead of
@@ -156,6 +174,8 @@ ENTERPRISE_LAYOUTS = {
     "ent_sharded_blob": "lance_sharded_blob through the Enterprise REST API (blob byte ranges, bytes in Lance)",
     "ent_ref_small": "lance_ref_small through the Enterprise REST API (blob byte ranges)",
     "ent_ref_sharded": "lance_ref_sharded through the Enterprise REST API (blob byte ranges)",
+    "ent_ref_chunk_rows": "lance_ref_chunk_rows through the Enterprise REST API (blob byte ranges)",
+    "ent_ref_shard_rows": "lance_ref_shard_rows through the Enterprise REST API (index from the table)",
 }
 ENTERPRISE_URL = os.environ.get("ENTERPRISE_URL", "http://127.0.0.1:47410")
 ENTERPRISE_API_KEY = os.environ.get("ENTERPRISE_API_KEY", "localkey")
@@ -187,9 +207,11 @@ def build(layout: str, target: Target, cube: np.ndarray) -> dict:
     return {"layout": layout, "write_s": round(time.perf_counter() - t0, 2)}
 
 
-def s3_client(endpoint: str):
+def s3_client(endpoint: str | None):
     import boto3
 
+    if endpoint is None:
+        return boto3.client("s3", region_name=S3_REGION)
     return boto3.client("s3", endpoint_url=endpoint, aws_access_key_id=S3_KEY, aws_secret_access_key=S3_SECRET,
                         region_name=S3_REGION)
 
@@ -204,15 +226,15 @@ def s3_objects(endpoint: str, prefix: str) -> dict[str, int]:
 
 def s3_prefix(layout: str) -> str:
     if layout.startswith("zarr_"):
-        return f"{layout}.zarr/"
+        return f"{S3_PREFIX}{layout}.zarr/"
     if layout.startswith("icechunk_"):
-        return f"{layout}.icechunk/"
-    return f"{LANCE_DB}/{layout}.lance/"
+        return f"{S3_PREFIX}{layout}.icechunk/"
+    return f"{S3_PREFIX}{LANCE_DB}/{layout}.lance/"
 
 
 def build_references(layout: str, target: Target) -> None:
     """A `LanceStore` table whose values are external references to a plain Zarr layout's objects."""
-    from lance.blob import Blob, blob_array
+    from lance_zarr.references import reference_zarr
 
     zarr_layout = REFERENCED[layout]
     if target.name == "local":
@@ -220,21 +242,16 @@ def build_references(layout: str, target: Target) -> None:
         sizes = {os.path.relpath(os.path.join(dp, f), root): os.path.getsize(os.path.join(dp, f))
                  for dp, _, fns in os.walk(root) for f in fns}
         root = "file://" + root
+        reset_local(layout)
     else:
-        root = f"s3://{S3_BUCKET}/{zarr_layout}.zarr"
+        root = f"s3://{S3_BUCKET}/{S3_PREFIX}{zarr_layout}.zarr"
         sizes = s3_objects(target.endpoint, s3_prefix(zarr_layout))
         s3 = s3_client(target.endpoint)
         for key in s3_objects(target.endpoint, s3_prefix(layout)):  # a rebuild starts from nothing
             s3.delete_object(Bucket=S3_BUCKET, Key=s3_prefix(layout) + key)
-    keys = sorted(sizes)
-    rows = pa.table({"key": pa.array(keys, pa.string()),
-                     "value": blob_array([Blob.from_uri(f"{root}/{k}", 0, sizes[k]) for k in keys])},
-                    schema=pa.schema([pa.field("key", pa.string(), nullable=False), lance.blob_field("value")]))
-    # The Zarr root is registered as a base so references may point into it; Lance's own files
-    # still go to the dataset root.
-    lance.write_dataset(rows, target.lance_uri(layout), storage_options=target.lance_opts(),
-                        data_storage_version="2.2", mode="create",
-                        initial_bases=[lance.DatasetBasePath(root, name="zarr")])
+    reference_zarr(target.zarr_store(zarr_layout, read_only=True), root, target.lance_uri(layout),
+                   offsets=REFERENCE_OFFSETS.get(layout, "none"), objects=sizes,
+                   storage_options=target.lance_opts())
 
 
 def open_array(layout: str, target: Target, counting: bool = False):
