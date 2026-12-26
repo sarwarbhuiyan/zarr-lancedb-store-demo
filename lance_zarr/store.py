@@ -168,13 +168,13 @@ class LanceStore(Store):
         self._ds = self._open_dataset()
         self._index, self._blob_sizes, self._blob_files = {}, [], {}
         self._shard_indexes: dict[int, ShardIndex] = {}
+        self._has_shard_index = self._ds is not None and all(c in self._ds.schema.names for c in SHARD_INDEX_COLUMNS)
         if self._ds is None:
             return
         if "value" in self._ds.schema.names:
             vtype = self._ds.schema.field("value").type
             is_blob = isinstance(vtype, pa.ExtensionType) and "blob" in vtype.extension_name
             self.value_encoding = "blob" if is_blob else "binary"
-        self._has_shard_index = all(c in self._ds.schema.names for c in SHARD_INDEX_COLUMNS)
         if self.key_lookup == "index":
             return
         table = self._ds.to_table(columns=["key"] + (SHARD_INDEX_COLUMNS if self._has_shard_index else []))

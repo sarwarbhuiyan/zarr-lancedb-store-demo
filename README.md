@@ -541,7 +541,7 @@ binary (`large_binary`) and tensor columns get the cache on that release.
 plan executor, and `POST /v1/table/{id}/fetch_blob_ranges` batches up to 1,024 ranges or 64 MiB
 (SDK `fetch_blob_ranges`, lancedb 0.42.0-beta.13 and later). The same diagnostic against v1.14.0
 (the Linux build under Docker's x64 emulation, so compare requests, not times; SDK 0.40, so one
-request per range):
+request per range). No results file for this table is committed:
 
 | Table | Workload | Cold pass | Warm pass |
 |---|---|---|---|
@@ -998,6 +998,7 @@ bash ../scripts/enterprise.sh start
 uv run python run_enterprise.py --concurrency 64 --repeats 2 --tag _aws_v114 --layouts \
   ent_small ent_sharded_blob ent_ref_sharded ent_ref_shard_rows ent_ref_chunk_rows \
   lance_small lance_sharded_blob lance_ref_sharded lance_ref_shard_rows lance_ref_chunk_rows zarr_sharded
+unset S3_ENDPOINT S3_DIRECT S3_PROXY S3_BUCKET S3_REGION S3_PREFIX ROOT_URI LANCEDB_CLI_TAG  # back to MinIO
 
 # millions of chunks: Icechunk manifests against Lance key lookups (the 1M Icechunk build takes ~17 min)
 uv run python manifest_scale.py build 10000 100000 1000000

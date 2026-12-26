@@ -21,8 +21,8 @@ import uuid
 import numpy as np
 import zarr
 
-from common import (B, COMPRESSOR, ENTERPRISE_API_KEY, ENTERPRISE_URL, H, S3_PROXY, SMALL, T, W, Target,
-                    save)
+from common import (B, COMPRESSOR, ENTERPRISE_API_KEY, ENTERPRISE_URL, H, S3_BUCKET, S3_PREFIX, S3_PROXY, SMALL, T,
+                    W, Target, save)
 from lance_zarr import LanceDBStore, LanceStore
 from workloads import cube
 
@@ -36,7 +36,7 @@ def open_store(path: str, name: str, read_only: bool):
     if path == "zarr_sharded":
         return target.zarr_store(f"{WRITES_DB}/{name}", read_only=read_only)
     if path == "lance_direct":
-        uri = f"s3://bench/{WRITES_DB}/{name}.lance"
+        uri = f"s3://{S3_BUCKET}/{S3_PREFIX}{WRITES_DB}/{name}.lance"
         return LanceStore(uri, read_only=read_only, storage_options=target.lance_opts())
     return LanceDBStore(name, database=WRITES_DB, host=ENTERPRISE_URL, api_key=ENTERPRISE_API_KEY,
                         read_only=read_only, use_lsm=(path == "ent_wal"))

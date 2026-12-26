@@ -68,7 +68,7 @@ class Target:
             s3 = S3Store(S3_BUCKET, prefix=f"{S3_PREFIX}{layout}.zarr", region=S3_REGION)
         else:
             s3 = S3Store(
-                S3_BUCKET, prefix=f"{layout}.zarr", endpoint=self.endpoint, access_key_id=S3_KEY,
+                S3_BUCKET, prefix=f"{S3_PREFIX}{layout}.zarr", endpoint=self.endpoint, access_key_id=S3_KEY,
                 secret_access_key=S3_SECRET, region=S3_REGION, virtual_hosted_style_request=False,
                 client_options={"allow_http": True},
             )
@@ -81,7 +81,7 @@ class Target:
             return icechunk.s3_storage(bucket=S3_BUCKET, prefix=f"{S3_PREFIX}{layout}.icechunk", region=S3_REGION,
                                        from_env=True)
         return icechunk.s3_storage(
-            bucket=S3_BUCKET, prefix=f"{layout}.icechunk", endpoint_url=self.endpoint,
+            bucket=S3_BUCKET, prefix=f"{S3_PREFIX}{layout}.icechunk", endpoint_url=self.endpoint,
             access_key_id=S3_KEY, secret_access_key=S3_SECRET, region=S3_REGION,
             allow_http=True, force_path_style=True,
         )
