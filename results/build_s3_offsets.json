@@ -1,0 +1,20 @@
+[
+  {
+    "layout": "lance_ref_sharded",
+    "write_s": 0.48,
+    "size_mb": 0.01,
+    "files": 3
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "write_s": 0.1,
+    "size_mb": 0.154,
+    "files": 3
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "write_s": 0.06,
+    "size_mb": 0.079,
+    "files": 3
+  }
+]

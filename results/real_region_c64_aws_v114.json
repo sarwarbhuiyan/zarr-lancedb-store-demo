@@ -1,0 +1,105 @@
+{
+  "sizes": {
+    "zarr_ee": {
+      "objects": 1643,
+      "bytes": 23282512333
+    },
+    "lance_ref_ee": {
+      "objects": 3,
+      "bytes": 2350007
+    },
+    "lance_ee": {
+      "objects": 168,
+      "bytes": 23290672791
+    }
+  },
+  "runs": [
+    {
+      "layout": "zarr_ee",
+      "workload": "evidence_20_hits_5_years",
+      "direct_s": 41.4835
+    },
+    {
+      "layout": "zarr_ee",
+      "workload": "heatmap_1024px_one_year",
+      "direct_s": 0.4665
+    },
+    {
+      "layout": "zarr_ee",
+      "workload": "basemap_one_year",
+      "direct_s": 0.5475000000000001
+    },
+    {
+      "layout": "lance_ref_ee",
+      "workload": "evidence_20_hits_5_years",
+      "direct_s": 28.792499999999997
+    },
+    {
+      "layout": "lance_ref_ee",
+      "workload": "heatmap_1024px_one_year",
+      "direct_s": 0.3745
+    },
+    {
+      "layout": "lance_ref_ee",
+      "workload": "basemap_one_year",
+      "direct_s": 0.6679999999999999
+    },
+    {
+      "layout": "lance_ee",
+      "workload": "evidence_20_hits_5_years",
+      "direct_s": 40.022999999999996
+    },
+    {
+      "layout": "lance_ee",
+      "workload": "heatmap_1024px_one_year",
+      "direct_s": 1.2385
+    },
+    {
+      "layout": "lance_ee",
+      "workload": "basemap_one_year",
+      "direct_s": 8.247
+    },
+    {
+      "layout": "ent_ref_ee",
+      "workload": "evidence_20_hits_5_years",
+      "cold_s": 35.317,
+      "disk_s": 35.948,
+      "memory_s": 35.78
+    },
+    {
+      "layout": "ent_ref_ee",
+      "workload": "heatmap_1024px_one_year",
+      "cold_s": 1.15,
+      "disk_s": 0.998,
+      "memory_s": 0.7284999999999999
+    },
+    {
+      "layout": "ent_ref_ee",
+      "workload": "basemap_one_year",
+      "cold_s": 0.688,
+      "disk_s": 0.684,
+      "memory_s": 0.634
+    },
+    {
+      "layout": "ent_ee",
+      "workload": "evidence_20_hits_5_years",
+      "cold_s": 158.965,
+      "disk_s": 8.055,
+      "memory_s": 6.468999999999999
+    },
+    {
+      "layout": "ent_ee",
+      "workload": "heatmap_1024px_one_year",
+      "cold_s": 14.474,
+      "disk_s": 0.629,
+      "memory_s": 0.3725
+    },
+    {
+      "layout": "ent_ee",
+      "workload": "basemap_one_year",
+      "cold_s": 10.492,
+      "disk_s": 1.147,
+      "memory_s": 0.9159999999999999
+    }
+  ]
+}

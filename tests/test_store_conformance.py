@@ -5,10 +5,12 @@ instance, so it runs with `autocommit=True` (one Lance version per write). The d
 buffered mode commits once per `commit()`/`close()`, like an Icechunk session.
 """
 
+import asyncio
+
 import lance
 import pyarrow as pa
 import pytest
-from zarr.core.buffer import Buffer, cpu
+from zarr.core.buffer import Buffer, cpu, default_buffer_prototype
 from zarr.testing.store import StoreTests
 
 from lance_zarr import LanceStore
@@ -57,3 +59,19 @@ class TestLanceStore(StoreTests[LanceStore, cpu.Buffer]):
 
     def test_store_supports_listing(self, store: LanceStore) -> None:
         assert store.supports_listing
+
+
+@pytest.mark.parametrize("key_lookup", ["map", "index"])
+def test_get_of_absent_key_while_first_commit_reopens_the_table(tmp_path, monkeypatch, key_lookup) -> None:
+    store = LanceStore(str(tmp_path / "new.lance"), key_lookup=key_lookup)
+    reopen, seen = store._open_dataset, []
+
+    def read_then_reopen():
+        seen.append(asyncio.run(store.get("absent", default_buffer_prototype())))
+        return reopen()
+
+    monkeypatch.setattr(store, "_open_dataset", read_then_reopen)
+    asyncio.run(store.set("present", cpu.Buffer.from_bytes(b"x")))
+    store.commit()
+    assert seen == [None]
+    assert asyncio.run(store.get("present", default_buffer_prototype())).to_bytes() == b"x"

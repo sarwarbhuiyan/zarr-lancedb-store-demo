@@ -47,7 +47,8 @@ import zarr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import (  # noqa: E402
-    ENTERPRISE_API_KEY, ENTERPRISE_URL, LANCE_DB, S3_BUCKET, S3_DIRECT, Target, s3_client, s3_objects, save,
+    ENTERPRISE_API_KEY, ENTERPRISE_URL, LANCE_DB, S3_BUCKET, S3_DIRECT, S3_PREFIX, Target, s3_client, s3_objects,
+    s3_prefix, save,
 )
 
 from lance_zarr import LanceDBStore, LanceStore  # noqa: E402
@@ -116,7 +117,7 @@ def delete_prefix(prefix: str) -> None:
 
 def build_icechunk(n_chunks: int, side: int) -> dict:
     target, layout = Target("s3", S3_DIRECT), layout_name(n_chunks)
-    delete_prefix(f"{layout}.icechunk/")
+    delete_prefix(f"{S3_PREFIX}{layout}.icechunk/")
     storage = target.icechunk_storage(layout)
     t0 = time.perf_counter()
     repo = icechunk.Repository.create(storage, config=icechunk.RepositoryConfig(inline_chunk_threshold_bytes=0))
@@ -134,7 +135,7 @@ def build_icechunk(n_chunks: int, side: int) -> dict:
             )
         )
         icechunk.Repository.open(storage, config=config).rewrite_manifests(f"split: {branch}", branch=branch)
-    objects = s3_objects(S3_DIRECT, f"{layout}.icechunk/")
+    objects = s3_objects(S3_DIRECT, f"{S3_PREFIX}{layout}.icechunk/")
     manifests = {k: v for k, v in objects.items() if k.startswith("manifests/")}
     return {
         "write_s": round(write_s, 1), "objects": len(objects),
@@ -144,7 +145,7 @@ def build_icechunk(n_chunks: int, side: int) -> dict:
 
 def build_lance(n_chunks: int, side: int) -> dict:
     target, layout = Target("s3", S3_DIRECT), layout_name(n_chunks)
-    delete_prefix(f"zarr/{layout}.lance/")
+    delete_prefix(s3_prefix(layout))
     schema = _schema("binary")
     meta = zarr.storage.MemoryStore()
     create_array(meta, side)
@@ -172,7 +173,7 @@ def build_lance(n_chunks: int, side: int) -> dict:
     index_s = time.perf_counter() - t0
     ds = lance.dataset(uri, storage_options=target.lance_opts())
     plan = ds.scanner(columns=["key", "value"], filter="key IN ('arr/c/0/0/0', 'arr/c/1/0/0')").explain_plan()
-    objects = s3_objects(S3_DIRECT, f"zarr/{layout}.lance/")
+    objects = s3_objects(S3_DIRECT, s3_prefix(layout))
     index = {k: v for k, v in objects.items() if k.startswith("_indices/")}
     return {
         "write_s": round(write_s, 1), "index_s": round(index_s, 1), "rows": ds.count_rows(),

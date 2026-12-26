@@ -8,9 +8,9 @@ What it maps onto Lance:
 - reads: concurrent `get` calls issued by zarr in the same event-loop tick are batched
   into one Lance read. With `key_lookup="map"` (the default) keys resolve through a key -> row
   map built when the store opens, the way Icechunk loads its manifest. With
-  `key_lookup="index"` nothing is read at open: each batch is one `key IN (...)` filter
-  answered by a BTREE on `key` (`create_key_index`), so the cost of a read does not grow
-  with the number of keys in the table.
+  `key_lookup="index"` nothing is read at open: each batch finds its rows with one
+  `key IN (...)` filter answered by a BTREE on `key` (`create_key_index`), then fetches the
+  values by row ID, so the cost of a read barely grows with the number of keys in the table.
 - byte ranges: with a Blob V2 value column, every read is a blob byte range. A `BlobFile`
   handle per row is opened at load from the blob descriptors, so a ranged read (how Zarr
   sharding reads a shard index and then its chunks) is one object-store request.
@@ -72,6 +72,29 @@ class _Stats:
     lance_reads: int = 0
     keys_read: int = 0
     commits: int = 0
+    shard_index_hits: int = 0  # shard-index reads answered from the table (lance_zarr.references "per_shard")
+
+
+# Columns a reference table built with offsets="per_shard" carries (lance_zarr.references).
+SHARD_INDEX_COLUMNS = ["shard_index", "shard_index_location"]
+ShardIndex = tuple[bytes, str]  # (encoded index exactly as zarr reads it, "start" | "end")
+
+
+def shard_index_answer(entry: ShardIndex | None, byte_range: ByteRequest | None) -> bytes | None:
+    """The stored shard index when `byte_range` is zarr's request for it, else None."""
+    if entry is None:
+        return None
+    index, location = entry
+    if location == "end" and isinstance(byte_range, SuffixByteRequest) and byte_range.suffix == len(index):
+        return index
+    if location == "start" and isinstance(byte_range, RangeByteRequest) and (
+        byte_range.start, byte_range.end) == (0, len(index)):
+        return index
+    return None
+
+
+def shard_index_entries(keys: list, indexes: list, locations: list) -> dict:
+    return {k: (i, loc) for k, i, loc in zip(keys, indexes, locations) if i is not None}
 
 
 def _blob_range(byte_range: ByteRequest | None, size: int) -> tuple[int, int]:
@@ -144,6 +167,8 @@ class LanceStore(Store):
     def _load(self) -> None:
         self._ds = self._open_dataset()
         self._index, self._blob_sizes, self._blob_files = {}, [], {}
+        self._shard_indexes: dict[int, ShardIndex] = {}
+        self._has_shard_index = self._ds is not None and all(c in self._ds.schema.names for c in SHARD_INDEX_COLUMNS)
         if self._ds is None:
             return
         if "value" in self._ds.schema.names:
@@ -152,7 +177,11 @@ class LanceStore(Store):
             self.value_encoding = "blob" if is_blob else "binary"
         if self.key_lookup == "index":
             return
-        table = self._ds.to_table(columns=["key"])
+        table = self._ds.to_table(columns=["key"] + (SHARD_INDEX_COLUMNS if self._has_shard_index else []))
+        if self._has_shard_index:
+            # ~16 bytes per inner chunk, loaded with the key map: zarr's index reads never leave the process.
+            self._shard_indexes = shard_index_entries(
+                list(range(table.num_rows)), *(table.column(c).to_pylist() for c in SHARD_INDEX_COLUMNS))
         if self.value_encoding == "blob" and table.num_rows:
             # One BlobFile per row, opened from the blob descriptors in one read. Each handle
             # knows its blob's location and size, so every later byte range is one request.
@@ -257,7 +286,16 @@ class LanceStore(Store):
             self._fetch_by_index(requests, out)
             return out
         rows = [(i, self._index.get(k), r) for i, (k, r) in enumerate(requests)]
-        present = [(i, row, r) for i, row, r in rows if row is not None]
+        present = []
+        for i, row, r in rows:
+            if row is None:
+                continue
+            index = shard_index_answer(self._shard_indexes.get(row), r)
+            if index is not None:
+                out[i] = index
+                self.stats.shard_index_hits += 1
+            else:
+                present.append((i, row, r))
         if not present or self._ds is None:
             return out
         self.stats.lance_reads += 1
@@ -275,34 +313,47 @@ class LanceStore(Store):
         return "key IN (" + ",".join("'" + k.replace("'", "''") + "'" for k in keys) + ")"
 
     def _fetch_by_index(self, requests: list[tuple[str, ByteRequest | None]], out: list) -> None:
-        """One BTREE-filtered read for the batch; blob values then read by byte range."""
+        """One BTREE-filtered key lookup for the batch, then the values by row ID (blobs by byte range)."""
         if self._ds is None:
             return
         keys = list(dict.fromkeys(k for k, _ in requests))
         self.stats.lance_reads += 1
-        if self.value_encoding == "binary":
-            table = self._ds.to_table(columns=["key", "value"], filter=self._key_filter(keys))
-            found = dict(zip(table.column("key").to_pylist(), table.column("value").to_pylist()))
-            self.stats.keys_read += len(found)
-            for i, (k, r) in enumerate(requests):
-                v = found.get(k)
-                out[i] = None if v is None else _slice(v, r)
-            return
-        table = self._ds.to_table(columns=["key"], filter=self._key_filter(keys), with_row_id=True)
+        # Filter on the key column alone, then fetch values by row id: a filter that also projects `value`
+        # scans the values of every fragment the BTREE does not cover yet (rows committed since it was built).
+        extra = SHARD_INDEX_COLUMNS if self._has_shard_index else []
+        table = self._ds.to_table(columns=["key"] + extra, filter=self._key_filter(keys), with_row_id=True)
         rows = dict(zip(table.column("key").to_pylist(), table.column("_rowid").to_pylist()))
         self.stats.keys_read += len(rows)
-        ids = list(rows.values())
+        answered: set[int] = set()
+        if extra:
+            entries = shard_index_entries(table.column("key").to_pylist(), *(table.column(c).to_pylist() for c in extra))
+            for i, (k, r) in enumerate(requests):
+                index = shard_index_answer(entries.get(k), r)
+                if index is not None:
+                    out[i] = index
+                    answered.add(i)
+            self.stats.shard_index_hits += len(answered)
+        pending = [(i, k, r) for i, (k, r) in enumerate(requests) if i not in answered]
+        ids = list(dict.fromkeys(rows[k] for _, k, _ in pending if k in rows))
+        if self.value_encoding == "binary":
+            # `take` addresses rows by position, which shifts with deletes; `_take_rows` takes the row ids.
+            values = self._ds._take_rows(ids, columns=["value"]).column("value").to_pylist() if ids else []
+            by_id = dict(zip(ids, values))
+            for i, k, r in pending:
+                v = by_id.get(rows.get(k))
+                out[i] = None if v is None else _slice(v, r)
+            return
         files = dict(zip(ids, self._ds.take_blobs("value", ids=ids))) if ids else {}
 
-        def read(item: tuple[int, tuple[str, ByteRequest | None]]) -> tuple[int, bytes | None]:
-            i, (k, r) = item
+        def read(item: tuple[int, str, ByteRequest | None]) -> tuple[int, bytes | None]:
+            i, k, r = item
             f = files.get(rows.get(k))
             if f is None:
                 return i, None
             start, length = _blob_range(r, f.size())
             return i, b"" if length <= 0 else bytes(f.read_ranges([(start, length)])[0])
 
-        for i, b in self._blob_pool.map(read, enumerate(requests)):
+        for i, b in self._blob_pool.map(read, pending):
             out[i] = b
 
     def _read_blob_ranges(self, present: list[tuple[int, int, ByteRequest | None]], out: list) -> None:

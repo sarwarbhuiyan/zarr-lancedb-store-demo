@@ -1,0 +1,197 @@
+[
+  {
+    "layout": "ent_small",
+    "workload": "aoi_20x_100px_all_dates",
+    "cold_s": 10.026,
+    "disk_s": 1.031,
+    "memory_s": 0.798
+  },
+  {
+    "layout": "ent_small",
+    "workload": "patches_128x_32px_one_date",
+    "cold_s": 5.877,
+    "disk_s": 0.759,
+    "memory_s": 0.5774999999999999
+  },
+  {
+    "layout": "ent_small",
+    "workload": "full_date_14x1024x1024",
+    "cold_s": 1.973,
+    "disk_s": 0.222,
+    "memory_s": 0.1405
+  },
+  {
+    "layout": "ent_sharded_blob",
+    "workload": "aoi_20x_100px_all_dates",
+    "cold_s": 15.852,
+    "disk_s": 1.354,
+    "memory_s": 1.2614999999999998
+  },
+  {
+    "layout": "ent_sharded_blob",
+    "workload": "patches_128x_32px_one_date",
+    "cold_s": 13.379,
+    "disk_s": 5.92,
+    "memory_s": 5.659000000000001
+  },
+  {
+    "layout": "ent_sharded_blob",
+    "workload": "full_date_14x1024x1024",
+    "cold_s": 1.782,
+    "disk_s": 0.108,
+    "memory_s": 0.0835
+  },
+  {
+    "layout": "ent_ref_sharded",
+    "workload": "aoi_20x_100px_all_dates",
+    "cold_s": 2.282,
+    "disk_s": 2.105,
+    "memory_s": 2.2439999999999998
+  },
+  {
+    "layout": "ent_ref_sharded",
+    "workload": "patches_128x_32px_one_date",
+    "cold_s": 9.148,
+    "disk_s": 9.054,
+    "memory_s": 9.364
+  },
+  {
+    "layout": "ent_ref_sharded",
+    "workload": "full_date_14x1024x1024",
+    "cold_s": 0.108,
+    "disk_s": 0.161,
+    "memory_s": 0.107
+  },
+  {
+    "layout": "ent_ref_shard_rows",
+    "workload": "aoi_20x_100px_all_dates",
+    "cold_s": 1.341,
+    "disk_s": 1.299,
+    "memory_s": 1.1875
+  },
+  {
+    "layout": "ent_ref_shard_rows",
+    "workload": "patches_128x_32px_one_date",
+    "cold_s": 3.746,
+    "disk_s": 3.747,
+    "memory_s": 3.763
+  },
+  {
+    "layout": "ent_ref_shard_rows",
+    "workload": "full_date_14x1024x1024",
+    "cold_s": 0.171,
+    "disk_s": 0.103,
+    "memory_s": 0.123
+  },
+  {
+    "layout": "ent_ref_chunk_rows",
+    "workload": "aoi_20x_100px_all_dates",
+    "cold_s": 1.892,
+    "disk_s": 1.661,
+    "memory_s": 1.5805
+  },
+  {
+    "layout": "ent_ref_chunk_rows",
+    "workload": "patches_128x_32px_one_date",
+    "cold_s": 4.13,
+    "disk_s": 3.856,
+    "memory_s": 3.7545
+  },
+  {
+    "layout": "ent_ref_chunk_rows",
+    "workload": "full_date_14x1024x1024",
+    "cold_s": 0.217,
+    "disk_s": 0.317,
+    "memory_s": 0.3
+  },
+  {
+    "layout": "lance_small",
+    "workload": "aoi_20x_100px_all_dates",
+    "direct_s": 1.518
+  },
+  {
+    "layout": "lance_small",
+    "workload": "patches_128x_32px_one_date",
+    "direct_s": 3.6470000000000002
+  },
+  {
+    "layout": "lance_small",
+    "workload": "full_date_14x1024x1024",
+    "direct_s": 0.264
+  },
+  {
+    "layout": "lance_sharded_blob",
+    "workload": "aoi_20x_100px_all_dates",
+    "direct_s": 1.87
+  },
+  {
+    "layout": "lance_sharded_blob",
+    "workload": "patches_128x_32px_one_date",
+    "direct_s": 6.497
+  },
+  {
+    "layout": "lance_sharded_blob",
+    "workload": "full_date_14x1024x1024",
+    "direct_s": 0.1305
+  },
+  {
+    "layout": "lance_ref_sharded",
+    "workload": "aoi_20x_100px_all_dates",
+    "direct_s": 1.8135
+  },
+  {
+    "layout": "lance_ref_sharded",
+    "workload": "patches_128x_32px_one_date",
+    "direct_s": 6.4145
+  },
+  {
+    "layout": "lance_ref_sharded",
+    "workload": "full_date_14x1024x1024",
+    "direct_s": 0.10750000000000001
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "workload": "aoi_20x_100px_all_dates",
+    "direct_s": 1.2045
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "workload": "patches_128x_32px_one_date",
+    "direct_s": 3.5119999999999996
+  },
+  {
+    "layout": "lance_ref_shard_rows",
+    "workload": "full_date_14x1024x1024",
+    "direct_s": 0.132
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "workload": "aoi_20x_100px_all_dates",
+    "direct_s": 1.5354999999999999
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "workload": "patches_128x_32px_one_date",
+    "direct_s": 3.5745
+  },
+  {
+    "layout": "lance_ref_chunk_rows",
+    "workload": "full_date_14x1024x1024",
+    "direct_s": 0.2615
+  },
+  {
+    "layout": "zarr_sharded",
+    "workload": "aoi_20x_100px_all_dates",
+    "direct_s": 1.3845
+  },
+  {
+    "layout": "zarr_sharded",
+    "workload": "patches_128x_32px_one_date",
+    "direct_s": 6.4365
+  },
+  {
+    "layout": "zarr_sharded",
+    "workload": "full_date_14x1024x1024",
+    "direct_s": 0.0915
+  }
+]

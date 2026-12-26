@@ -1,0 +1,39 @@
+{
+  "sizes": {
+    "zarr_ee": {
+      "objects": 1643,
+      "bytes": 23282512333
+    },
+    "lance_ref_ee": {
+      "objects": 3,
+      "bytes": 2350007
+    },
+    "lance_ee": {
+      "objects": 168,
+      "bytes": 23290672791
+    }
+  },
+  "runs": [
+    {
+      "layout": "ent_ee",
+      "workload": "evidence_20_hits_5_years",
+      "cold_s": 42.152,
+      "disk_s": 8.547,
+      "memory_s": 6.1975
+    },
+    {
+      "layout": "ent_ee",
+      "workload": "heatmap_1024px_one_year",
+      "cold_s": 1.674,
+      "disk_s": 0.783,
+      "memory_s": 0.3735
+    },
+    {
+      "layout": "ent_ee",
+      "workload": "basemap_one_year",
+      "cold_s": 2.253,
+      "disk_s": 1.603,
+      "memory_s": 0.907
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+layout                 step                         requests      MB  seconds
+zarr_sharded           open                                3    0.00     0.07
+zarr_sharded           aoi_20x_100px_all_dates           696   193.3     2.55
+zarr_sharded           patches_128x_32px_one_date        287    36.5     6.81
+zarr_sharded           full_date_14x1024x1024              4    17.5     0.12
+lance_ref_sharded      table                              50 rows    10.2 KB
+lance_ref_sharded      open                                5    0.02     0.22
+lance_ref_sharded      aoi_20x_100px_all_dates           696   193.3     1.82
+lance_ref_sharded      patches_128x_32px_one_date        287    36.5     6.87
+lance_ref_sharded      full_date_14x1024x1024              4    17.5     0.16
+lance_ref_chunk_rows   table                            3074 rows   153.7 KB
+lance_ref_chunk_rows   open                                8    0.22     0.21
+lance_ref_chunk_rows   aoi_20x_100px_all_dates          1334    93.4     1.36
+lance_ref_chunk_rows   patches_128x_32px_one_date        265    19.4     3.54
+lance_ref_chunk_rows   full_date_14x1024x1024            256    17.7     0.20
+lance_ref_shard_rows   table                              50 rows    78.8 KB
+lance_ref_shard_rows   open                                8    0.19     0.20
+lance_ref_shard_rows   aoi_20x_100px_all_dates           384   192.8     1.35
+lance_ref_shard_rows   patches_128x_32px_one_date        147    36.3     3.43
+lance_ref_shard_rows   full_date_14x1024x1024              4    17.5     0.13
