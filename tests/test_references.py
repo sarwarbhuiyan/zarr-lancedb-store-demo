@@ -72,6 +72,34 @@ def test_append_then_update_keeps_old_version(source: Path, tmp_path: Path, offs
     np.testing.assert_array_equal(old[:], src[: SHAPE[0]])
 
 
+@pytest.mark.filterwarnings("ignore:Consolidated metadata")
+@pytest.mark.parametrize("offsets", ["none", "per_chunk", "per_shard"])
+def test_consolidated_source(tmp_path: Path, offsets: str) -> None:
+    root, table = tmp_path / "src.zarr", tmp_path / "ref.lance"
+    src_store = zarr.storage.LocalStore(root)
+    src = zarr.open_group(src_store, mode="w").create_group("sub").create_array(
+        "reflectance", shape=SHAPE, chunks=CHUNKS, shards=SHARDS, dtype="uint16")
+    src[:] = _cube(0, SHAPE[0])
+    for path in ("sub", None):
+        zarr.consolidate_metadata(src_store, path=path)
+
+    def check() -> None:
+        store = LanceStore(str(table), read_only=True)
+        for path, name in ((None, "sub/reflectance"), ("sub", "reflectance")):
+            group = zarr.open_group(store, mode="r", path=path, use_consolidated=True)
+            assert group[name].chunks == CHUNKS
+            assert group[name].shards == (None if offsets == "per_chunk" else SHARDS)
+            np.testing.assert_array_equal(group[name][:], src[:])
+
+    reference_zarr(src_store, root.as_uri(), str(table), offsets=offsets)
+    check()
+    src.append(_cube(7, 1), axis=0)
+    for path in ("sub", None):
+        zarr.consolidate_metadata(src_store, path=path)
+    update_references(src_store, str(table))
+    check()
+
+
 def test_update_refuses_in_place_rewrite(source: Path, tmp_path: Path) -> None:
     table = tmp_path / "ref.lance"
     reference_zarr(zarr.storage.LocalStore(source), source.as_uri(), str(table), offsets="per_chunk")

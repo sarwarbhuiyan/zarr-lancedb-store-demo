@@ -56,15 +56,16 @@ not show.
   external references never are.** Before v1.13 the query node served every blob byte range itself
   and nothing was cached. v1.13 (ENT-3108, ENT-3100) moved blob reads onto the plan executor and
   added a batched range endpoint. Small chunks still read faster from a `large_binary` column,
-  because a blob read is one request per range: on S3 through v1.14, 128 warm patches took 5.66 s
-  from Blob V2 against 0.58 s from `large_binary`.
+  measured with an earlier client that sent one request per range (lancedb 0.40.0): on S3 through
+  v1.14, 128 warm patches took 5.66 s from Blob V2 against 0.58 s from `large_binary`.
+  `LanceDBStore` now batches ranges; that has not been re-measured on these tables.
 - **Chunk offsets can live in the table, for append-only sources.** `lance_zarr.references` can
   read each shard's index once and store it, so a read skips the index round trip: about half the
   time for small-window reads. Valid only while referenced Zarr objects are never rewritten in place.
   On S3 in region, a `"per_shard"` table served through v1.14 read 128 patches in 3.75 s, against
   6.44 s for the same sharded Zarr read directly.
 - **The 20 ms MinIO rig matched in-region S3.** Direct reads of the sequential patches on real S3
-  came within 4% of the rig for every sharded and referenced layout.
+  came within about 10% of the rig for every sharded and referenced layout.
 - **For a real region, references in place of a copy save the whole second copy but give up the
   cache.** The Earth Embeddings demo app's 3,775 km² over 5 years is 23.3 GB of Zarr shards on S3. A
   `"per_shard"` reference table over them is 2.35 MB, where the app's copy in Lance is another
@@ -396,7 +397,10 @@ writes add no Lance versions; the data sits in the WAL shard until a flush. Thre
   `key IN (...)` filter queries instead, which the LSM read path answers from base plus
   memtables.
 
-### Blob byte ranges through Enterprise are uncached and one per request
+### Blob byte ranges through Enterprise were uncached and one per request
+
+This describes release 2026-10-06 and lancedb 0.40.0. From v1.13 blob reads are cached and can be
+batched, and `LanceDBStore` now batches them (see the v1.14.0 update below).
 
 A REST take on a Blob V2 column returns the blob descriptors, not the bytes. Byte ranges do exist:
 `GET /v1/table/{id}/blob/{column}/{row_id}/bytes` with an HTTP Range header, which the SDK uses for
@@ -482,8 +486,10 @@ HTTP requests at concurrency 64, counted by the proxy
 
 ### Through LanceDB Enterprise
 
-`LanceDBStore` reads a blob table through remote `BlobFile` handles, opened for every row when the
-store opens: one REST request per byte range, each served by the query node. Concurrency 64, with
+These numbers were measured with an earlier, unbatched `LanceDBStore` (lancedb 0.40.0). It opened a
+remote `BlobFile` handle for every row when the store opened and sent one REST request per byte range,
+each served by the query node. The current store sizes blobs from one descriptor scan and reads ranges
+with the batched `fetch_blob_ranges`, so a rerun will not reproduce them. Concurrency 64, with
 the in-Lance `lance_small` table run in the same session for contrast
 ([results/run_enterprise_c64_ref_small.json](results/run_enterprise_c64_ref_small.json),
 [results/run_enterprise_c64_ref_sharded.json](results/run_enterprise_c64_ref_sharded.json),
@@ -503,11 +509,11 @@ the in-Lance `lance_small` table run in the same session for contrast
 
 - **Referenced bytes get no cache.** Cold, disk-warm and memory-warm reads take the same time,
   because blob byte ranges go through the query node's blob route, not the plan executor.
-- **Each range costs more than a direct read.** A request does a descriptor take and then the
+- **Each range cost more than a direct read.** A request did a descriptor take and then the
   object read, so sequential reads such as the patches, two per window for shards, take about twice
   as long as direct. Cached blob ranges (ENT-3108) and batched ones (ENT-3100) would cover
   referenced data too.
-- **Opening is slow for many rows.** Opening a remote handle for each of `lance_ref_small`'s 3,074
+- **Opening was slow for many rows.** Opening a remote handle for each of `lance_ref_small`'s 3,074
   rows took about 18 s. Opening is outside the timings above.
 
 ### Is Blob V2 cached through Enterprise, when the bytes are stored in Lance?
@@ -547,8 +553,9 @@ request per range):
 Bytes stored in Lance are now cached. Cold reads go through the plan executor's 32 KiB disk-cache
 pages (532 requests for a full date, against 8 before; `--disk-cache-page-size` applies). External
 references bypass every cache by design, but their descriptors are now cached, so each range costs
-one storage request instead of two. Warm blob reads remain slower than `large_binary` because each
-range is its own HTTP request; the batched endpoint is meant to close that, and is not measured here.
+one storage request instead of two. Warm blob reads were still slower than `large_binary` because this
+client sent each range as its own HTTP request. `LanceDBStore` now uses the batched endpoint, which is
+meant to close that and is not measured here.
 Times on real S3 are in [Real S3 in region, through v1.14.0](#real-s3-in-region-through-v1140).
 
 With lancedb 0.42.0-beta.20 against v1.14.0, the SDK alone (no pylance) creates a table with a
@@ -569,7 +576,7 @@ Metadata documents are copied inline; everything else is a Blob V2 external refe
 |---|---|---|
 | `"none"` (default) | one per object | zarr reads the shard index from the object, then the chunks |
 | `"per_shard"` | one per object, plus the shard index (`shard_index`, `chunk_offsets`, `chunk_lengths`) | the store answers the index read from the table, then zarr reads the chunk ranges |
-| `"per_chunk"` | one per inner chunk, referencing its byte range in the shard | metadata rewritten as unsharded: one ranged read per chunk, no index |
+| `"per_chunk"` | one per inner chunk, referencing its byte range in the shard | metadata (consolidated too) rewritten as unsharded: one ranged read per chunk, no index |
 
 > **Caveat.** `"per_shard"` and `"per_chunk"` read chunk offsets once, at build or update time.
 > They stay correct only while referenced objects are never modified in place. Appending (a new
@@ -596,7 +603,9 @@ behind a 20 ms proxy, concurrency 64
 | `"per_shard"` | 50 rows, 79 KB | 8 req | **384 req**, 193 MB, 1.35 s | **147 req**, 36.3 MB, 3.43 s | **4 req**, 0.13 s |
 | `"per_chunk"` | 3,074 rows, 154 KB | 8 req | 1,334 req, **93 MB**, 1.36 s | 265 req, **19.4 MB**, 3.54 s | 256 req, 0.20 s |
 
-Through Enterprise (release 2026-10-06, the demo's server; references are uncached on every release):
+Through Enterprise (release 2026-10-06, the demo's server; references are uncached on every release),
+measured with the earlier unbatched client (lancedb 0.40.0). No results file for this table is
+committed:
 
 | Layout | Open | 20 AOIs | 128 patches | One full date |
 |---|---|---|---|---|
@@ -609,8 +618,9 @@ Through Enterprise (release 2026-10-06, the demo's server; references are uncach
   ranges inside a shard, and whole-shard reads stay one request. It keeps the source's metadata
   unchanged, so tools see the same array, and it opens fast through Enterprise.
 - `"per_chunk"` reads only the bytes it needs (zarr's merging over-reads gaps in the sharded
-  layouts), but sends one request per chunk, 64 times the rows, and through Enterprise it opens a
-  blob handle per row at open (18 s here). It is the layout to pick when each chunk should be a
+  layouts), but sends one storage request per chunk and has 64 times the rows. The 18 s open through
+  Enterprise is the earlier client opening a blob handle per row; the current store reads all
+  descriptors in one scan instead, not re-measured. It is the layout to pick when each chunk should be a
   queryable row with its own columns.
 - Default to `"per_shard"` when the flag is on.
 
@@ -619,8 +629,9 @@ Through Enterprise (release 2026-10-06, the demo's server; references are uncach
 The sharded and referenced layouts again, on AWS. One m8g.2xlarge EC2 instance (Graviton4) in the
 bucket's region ran the benchmark client and LanceDB Enterprise v1.14.0: the Linux arm64 CLI build,
 a query node plus one plan executor with the cache sizes above. The server's root was in the same S3
-bucket, with no added latency. The client SDK is lancedb 0.40.0, which reads blob byte ranges one per
-request, so the batched endpoint is not used. Concurrency 64, median of 2
+bucket, with no added latency. The client was the earlier unbatched one on lancedb 0.40.0, which read
+blob byte ranges one per request, so the Blob V2 and reference times through Enterprise do not include
+the batching `LanceDBStore` does now. Concurrency 64, median of 2
 ([results/run_enterprise_c64_aws_v114.json](results/run_enterprise_c64_aws_v114.json)). The v1.14
 plan executor has no metrics endpoint, so this run gives times only. Request counts depend on the
 access pattern, not the store; the MinIO tables above have them.
@@ -646,9 +657,11 @@ access pattern, not the store; the MinIO tables above have them.
 | `zarr_sharded`, plain objects | 128 patches | – | – | – | 6.44 s |
 | `zarr_sharded`, plain objects | one full date | – | – | – | 0.09 s |
 
-- **The 20 ms MinIO rig predicted in-region S3.** Direct reads of the 128 sequential patches came
-  within 4% of the rig for every layout (sharded Zarr 6.44 s against 6.58 s, `"per_shard"` 3.51 s
-  against 3.43 s). The bandwidth-heavy AOIs moved by up to about a fifth in either direction.
+- **The 20 ms MinIO rig predicted in-region S3.** Against the rig's run of the same layouts
+  ([results/run_s3_c64_offsets.json](results/run_s3_c64_offsets.json)), direct reads of the 128
+  sequential patches came within about 10% for every layout (sharded Zarr 6.44 s against 7.11 s,
+  `"none"` 6.41 s against 6.98 s, `"per_shard"` 3.51 s against 3.85 s, `"per_chunk"` 3.57 s against
+  3.63 s). The bandwidth-heavy AOIs ranged from 23% faster to 17% slower than the rig.
 - **Append-only Zarr with `"per_shard"` offsets reads faster through Enterprise than the same Zarr
   read directly.** 128 patches took 3.75 s through v1.14 against 6.44 s for sharded Zarr on its own,
   and the AOIs 1.19 to 1.34 s against 1.38 s, with every chunk byte still in the Zarr objects. The
@@ -657,7 +670,7 @@ access pattern, not the store; the MinIO tables above have them.
 - **References stay uncached, by design.** Cold, disk-warm and memory-warm times match for all three
   reference tables. `"per_chunk"` was about 0.4 s slower than `"per_shard"` on the AOIs and level on
   the patches, so `"per_shard"` stays the default.
-- **Blob V2 bytes in Lance are cached on v1.14, but each range is still its own request.** Warm,
+- **Blob V2 bytes in Lance are cached on v1.14, but this client sent each range as its own request.** Warm,
   `lance_sharded_blob` beat its direct reads on the AOIs (1.26 s against 1.87 s) and on a full date
   (0.08 s against 0.13 s). The 128 patches, two sequential ranges per window, took 5.66 s: about
   22 ms per cached range, against about 4.5 ms per window for a warm `large_binary` take. Small
@@ -672,8 +685,8 @@ access pattern, not the store; the MinIO tables above have them.
 The Earth Embeddings demo app keeps its rasters in a Lance table of Zarr keys: a 61.44 km square in
 UTM zone 20S near Buritis, Rondônia, at 10 m, for 2018, 2019, 2021, 2023 and 2025. The app's own
 download scripts (not in this repo) rebuilt that table on the instance above, and
-[bench/real_region.py](bench/real_region.py) put it on S3 three ways, read by the same server and
-SDK:
+[bench/real_region.py](bench/real_region.py) put it on S3 three ways, read through the same v1.14.0
+server. The results files do not record the client SDK version:
 
 - `zarr_ee`: plain Zarr v3, the app's chunks inside shards of 8 × 8 chunks.
 - `lance_ref_ee`: a `"per_shard"` reference table over `zarr_ee`, with Blob V2 external references
@@ -935,7 +948,7 @@ hold. No issue exists for this yet.
 - `LanceTensorStore` is read-only and stores chips uncompressed.
 - The Enterprise runs put the client, query node and plan executor on one machine, so no network
   sits between the client and the server, and one plan executor holds every page.
-- The Blob V2 store opens a handle for every row at load. That suits shard-sized rows, a few
+- `LanceStore` opens a Blob V2 handle for every row at load by default. That suits shard-sized rows, a few
   thousand per array. A store with millions of rows would open handles lazily or bound them.
 - The dual-table demo covers one 512 × 512 region. It shows the mechanisms work. It does not
   show how they scale to the billions of rows a per-pixel table would hold.
@@ -1012,5 +1025,5 @@ bash ../scripts/s3_down.sh
 - File the `read_blob_ranges` descriptor issue on lance-format/lance.
 - Repeat with real Sentinel-2 tiles and real TESSERA embeddings.
 - Add a write path to the tensor view, so Zarr writes land as tensor rows.
-- Read blob ranges in `LanceDBStore` through the batched `fetch_blob_ranges` (lancedb 0.42) and
-  re-measure, and re-run the cold Enterprise passes on S3 with `--disk-cache-page-size 1048576`.
+- Re-measure the Blob V2 and reference tables through Enterprise with the batched `LanceDBStore`
+  (lancedb 0.42), and re-run the cold Enterprise passes on S3 with `--disk-cache-page-size 1048576`.

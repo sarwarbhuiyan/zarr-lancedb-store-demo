@@ -5,8 +5,8 @@
 #      volume, so recreating it (what s3_up.sh does) empties the bench bucket
 #   3. the toxiproxy latency proxy on :19001, which toxiproxy keeps in memory only
 #   4. the query node and plan executor (scripts/enterprise.sh start), then a smoke check
-# Falls back to s3_up.sh only when the containers are gone; the bucket is then empty and the
-# tables need rebuilding before the demo can read them.
+# Falls back to s3_up.sh only when the MinIO container is gone; the bucket is then empty and the
+# tables need rebuilding before the demo can read them. A missing toxiproxy is recreated on its own.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LATENCY_MS="${LATENCY_MS:-20}"
@@ -19,10 +19,13 @@ if ! docker info >/dev/null 2>&1; then
   docker info >/dev/null 2>&1 || { echo "Docker daemon did not come up" >&2; exit 1; }
 fi
 
-if docker container inspect zlbench-minio zlbench-toxiproxy >/dev/null 2>&1; then
+if docker container inspect zlbench-minio >/dev/null 2>&1; then
+  docker container inspect zlbench-toxiproxy >/dev/null 2>&1 ||
+    docker create --name zlbench-toxiproxy --network zlbench -p 18474:8474 -p 19001:19001 \
+      ghcr.io/shopify/toxiproxy:2.9.0 >/dev/null
   docker start zlbench-minio zlbench-toxiproxy >/dev/null
 else
-  echo "zlbench containers missing: creating them with an EMPTY bench bucket" >&2
+  echo "zlbench-minio missing: creating it with an EMPTY bench bucket" >&2
   scripts/s3_up.sh
 fi
 for _ in $(seq 1 30); do

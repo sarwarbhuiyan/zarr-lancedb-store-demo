@@ -53,10 +53,10 @@ def connect_table(table: str, *, database: str, host: str, api_key: str, region:
     return tbl
 
 
-def _collect(query, schema: pa.Schema | None = None) -> pa.Table:
+def _collect(query) -> pa.Table:
     """A query's result read batch by batch (streamed by v1.14+ servers), then joined."""
     batches = list(query.to_batches())
-    return pa.Table.from_batches(batches, schema=schema) if batches or schema else pa.table({})
+    return pa.Table.from_batches(batches) if batches else pa.table({})
 
 
 def scan_with_row_ids(tbl, columns: list[str]) -> pa.Table:
@@ -112,7 +112,8 @@ class LanceDBStore(Store):
     costs grow with the number of keys. With `key_lookup="index"` the store opens without reading
     anything: each batch of reads looks up its keys not seen before with one `key IN (...)` query,
     answered by the table's BTREE on `key`, and keeps up to `key_cache_size` of them (a pinned
-    version never changes, so cached rows and misses stay valid). Writable stores buffer
+    version never changes, so cached rows and misses stay valid). For a binary table that query
+    returns the values too, so a first read is one request. Writable stores buffer
     `set`/`delete` and `commit()` them as one REST `merge_insert` on `key` plus one delete. With
     `use_lsm=True` the merge goes through Enterprise's MemWAL: the table gets an unenforced primary
     key on `key` and an LSM write spec, writes land in the WAL shard instead of creating a Lance
@@ -221,8 +222,11 @@ class LanceDBStore(Store):
                 return True, self._rows[key]
         return False, None
 
-    def _resolve(self, keys: list[str]) -> dict[str, _Row | None]:
-        """The rows of `keys`, looking up the ones not known yet with one BTREE-filtered query."""
+    def _resolve(self, keys: list[str], values: dict[int, bytes | None] | None = None) -> dict[str, _Row | None]:
+        """The rows of `keys`, looking up the ones not known yet with one BTREE-filtered query.
+
+        With `values` (binary tables only), that query also reads the looked-up values into it, by row ID.
+        """
         out, missing = {}, []
         for k in keys:
             known, row = self._known_row(k)
@@ -232,9 +236,12 @@ class LanceDBStore(Store):
                 missing.append(k)
         if missing:
             self.key_lookups += 1
-            query = (self._tbl.search().where(f"key IN ({_sql_in(missing)})").select(self._row_columns())
-                     .with_row_id(True).limit(len(missing)))
-            found = self._rows_of(_collect(query))
+            columns = self._row_columns() + (["value"] if values is not None else [])
+            table = _collect(self._tbl.search().where(f"key IN ({_sql_in(missing)})").select(columns)
+                             .with_row_id(True).limit(len(missing)))
+            found = self._rows_of(table)
+            if values is not None and table.num_rows:
+                values.update(zip(table.column("_rowid").to_pylist(), table.column("value").to_pylist()))
             with self._rows_lock:
                 for k in missing:
                     out[k] = found.get(k)
@@ -251,7 +258,8 @@ class LanceDBStore(Store):
                            .limit(len(keys)))
             values = dict(zip(got.column("key").to_pylist(), got.column("value").to_pylist())) if got.num_rows else {}
             return [None if values.get(k) is None else _slice(values[k], r) for k, r in requests]
-        rows = self._resolve(keys)
+        values_by_id: dict[int, bytes | None] = {}
+        rows = self._resolve(keys, None if self._blob else values_by_id)
         out: list[bytes | None] = [None] * len(requests)
         pending = []
         for i, (k, r) in enumerate(requests):
@@ -266,11 +274,12 @@ class LanceDBStore(Store):
                 pending.append((i, row, r))
         if self._blob:
             self._read_blob_ranges(pending, out)
-        elif pending:
-            ids = list(dict.fromkeys(row.row_id for _, row, _ in pending))
-            by_id = dict(zip(ids, take_in_order(self._tbl, ids, "value").to_pylist()))
+        else:
+            ids = list(dict.fromkeys(row.row_id for _, row, _ in pending if row.row_id not in values_by_id))
+            if ids:
+                values_by_id.update(zip(ids, take_in_order(self._tbl, ids, "value").to_pylist()))
             for i, row, r in pending:
-                v = by_id.get(row.row_id)
+                v = values_by_id[row.row_id]
                 out[i] = None if v is None else _slice(v, r)
         return out
 

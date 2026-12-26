@@ -12,8 +12,8 @@ xarray open the table like the original store.
   reads each shard's index from the object first, then the chunks it needs, exactly as it would
   from the original store, and checks the index checksum on every read.
 - `"per_chunk"`: one row per inner chunk, referencing that chunk's byte range inside its shard.
-  Sharded array metadata is rewritten as unsharded (the inner chunk shape and inner codecs), so a
-  chunk read is one ranged read and no shard index is ever read.
+  Sharded array metadata, consolidated copies included, is rewritten as unsharded (the inner chunk
+  shape and inner codecs), so a chunk read is one ranged read and no shard index is ever read.
 - `"per_shard"`: one row per object as in `"none"`, plus each shard's index in the table: the
   encoded index (`shard_index`, the bytes zarr asks for) and its decoded `chunk_offsets` and
   `chunk_lengths`. The store answers zarr's index read from the table, then reads chunk ranges.
@@ -80,13 +80,26 @@ def _is_metadata(key: str) -> bool:
     return key.rsplit("/", 1)[-1] in _METADATA_SUFFIXES
 
 
+def _sharding_codec(meta: dict) -> dict | None:
+    """The configuration of an array's sharding codec; None for unsharded arrays and groups."""
+    return next((c["configuration"] for c in meta.get("codecs", []) if c["name"] == "sharding_indexed"), None)
+
+
+def _unshard(meta: dict) -> dict:
+    """A `zarr.json` document with every sharded array it describes, consolidated ones too, as unsharded."""
+    cfg = _sharding_codec(meta)
+    if cfg is not None:
+        meta["chunk_grid"]["configuration"]["chunk_shape"] = cfg["chunk_shape"]
+        meta["codecs"] = cfg["codecs"]
+    for entry in ((meta.get("consolidated_metadata") or {}).get("metadata") or {}).values():
+        _unshard(entry)
+    return meta
+
+
 class _Sharding:
     """The parts of one sharded array's metadata needed to find and decode its shard indexes."""
 
-    def __init__(self, path: str, meta: dict) -> None:
-        (codec,) = [c for c in meta["codecs"] if c["name"] == "sharding_indexed"]
-        cfg = codec["configuration"]
-        self.path, self.meta, self.inner = path, meta, cfg
+    def __init__(self, path: str, meta: dict, cfg: dict) -> None:
         self.shard_shape = meta["chunk_grid"]["configuration"]["chunk_shape"]
         self.chunk_shape = cfg["chunk_shape"]
         self.per_shard = [s // c for s, c in zip(self.shard_shape, self.chunk_shape)]
@@ -119,12 +132,6 @@ class _Sharding:
         inner = np.unravel_index(local, self.per_shard)
         return self.prefix + self.sep.join(str(s * n + int(i)) for s, n, i in zip(shard, self.per_shard, inner))
 
-    def unsharded_metadata(self) -> bytes:
-        meta = json.loads(json.dumps(self.meta))
-        meta["chunk_grid"]["configuration"]["chunk_shape"] = self.chunk_shape
-        meta["codecs"] = self.inner["codecs"]
-        return json.dumps(meta, indent=2).encode()
-
 
 async def _list_sizes(source: Store) -> dict[str, int]:
     keys = [k async for k in source.list()]
@@ -146,8 +153,11 @@ def _rows(source: Store, root_uri: str, objects: Mapping[str, int], offsets: Off
     for key, data in meta_bytes.items():
         if key.endswith("zarr.json"):
             meta = json.loads(data)
-            if meta.get("node_type") == "array" and any(c["name"] == "sharding_indexed" for c in meta["codecs"]):
-                sharded.append(_Sharding(key[: -len("zarr.json")].rstrip("/"), meta))
+            cfg = _sharding_codec(meta)
+            if cfg is not None:
+                sharded.append(_Sharding(key[: -len("zarr.json")].rstrip("/"), meta, cfg))
+            if offsets == "per_chunk":
+                meta_bytes[key] = json.dumps(_unshard(meta), indent=2).encode()
     shard_of = {k: s for k in objects if not _is_metadata(k) for s in sharded if s.owns(k)}
     indexes: dict[str, bytes] = {}
     if offsets != "none" and shard_of:
@@ -158,9 +168,6 @@ def _rows(source: Store, root_uri: str, objects: Mapping[str, int], offsets: Off
     root = root_uri.rstrip("/")
     rows: list[dict] = []
     for key, data in meta_bytes.items():
-        array = next((s for s in sharded if key == (f"{s.path}/" if s.path else "") + "zarr.json"), None)
-        if offsets == "per_chunk" and array is not None:
-            data = array.unsharded_metadata()
         rows.append({"key": key, "value": Blob.from_bytes(data), "object_key": None, "object_size": None})
     for key, size in objects.items():
         if _is_metadata(key):
