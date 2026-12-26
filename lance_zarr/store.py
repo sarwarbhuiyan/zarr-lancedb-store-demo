@@ -8,9 +8,9 @@ What it maps onto Lance:
 - reads: concurrent `get` calls issued by zarr in the same event-loop tick are batched
   into one Lance read. With `key_lookup="map"` (the default) keys resolve through a key -> row
   map built when the store opens, the way Icechunk loads its manifest. With
-  `key_lookup="index"` nothing is read at open: each batch is one `key IN (...)` filter
-  answered by a BTREE on `key` (`create_key_index`), so the cost of a read does not grow
-  with the number of keys in the table.
+  `key_lookup="index"` nothing is read at open: each batch finds its rows with one
+  `key IN (...)` filter answered by a BTREE on `key` (`create_key_index`), then fetches the
+  values by row ID, so the cost of a read barely grows with the number of keys in the table.
 - byte ranges: with a Blob V2 value column, every read is a blob byte range. A `BlobFile`
   handle per row is opened at load from the blob descriptors, so a ranged read (how Zarr
   sharding reads a shard index and then its chunks) is one object-store request.
@@ -313,7 +313,7 @@ class LanceStore(Store):
         return "key IN (" + ",".join("'" + k.replace("'", "''") + "'" for k in keys) + ")"
 
     def _fetch_by_index(self, requests: list[tuple[str, ByteRequest | None]], out: list) -> None:
-        """One BTREE-filtered read for the batch; blob values then read by byte range."""
+        """One BTREE-filtered key lookup for the batch, then the values by row ID (blobs by byte range)."""
         if self._ds is None:
             return
         keys = list(dict.fromkeys(k for k, _ in requests))

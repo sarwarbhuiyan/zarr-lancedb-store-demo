@@ -10,7 +10,7 @@
 #   start               does nothing to processes already running; stop first to change settings
 #   restart-pe --cold   restart the PE with its memory and disk cache emptied
 # Config: environment variables below. Needs ~/dev/lancedb-cli-helpers for the binary
-# and its process helpers, and scripts/s3_up.sh running.
+# and its process helpers, and, unless S3_ENDPOINT is empty (AWS), scripts/s3_up.sh running.
 set -euo pipefail
 
 LCLI_HELPERS="${LCLI_HELPERS:-$HOME/dev/lancedb-cli-helpers}"

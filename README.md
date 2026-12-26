@@ -102,7 +102,7 @@ those numbers have not been re-measured with them.
 | [lance_zarr/remote.py](lance_zarr/remote.py) | `LanceDBStore` and `LanceDBTensorStore`: the same layouts read and written through LanceDB Enterprise's REST API |
 | [lance_zarr/counting.py](lance_zarr/counting.py) | `CountingStore`: wraps any store and counts gets, ranged gets and bytes |
 | [lance_zarr/references.py](lance_zarr/references.py) | `reference_zarr` / `update_references`: a reference table over an existing Zarr store, with the `offsets` flag for append-only sources |
-| [tests/](tests/) | zarr's store conformance suite against `LanceStore`, reference tables in every offsets mode, a tensor-view test, and a versioning smoke test |
+| [tests/](tests/) | zarr's store conformance suite against `LanceStore`, reference tables in every offsets mode, `LanceDBStore`'s binary read path over a local table, a tensor-view test, and a versioning smoke test |
 | [demo/dual_table.py](demo/dual_table.py) | The Gemini dual-table design built for real: a per-pixel LanceDB table plus Zarr chunks in Lance |
 | [demo/reference_zarr.py](demo/reference_zarr.py) | An existing plain Zarr store served through `LanceStore` by reference, plus re-indexing after an append |
 | [bench/](bench/) | Layout builder, read workloads, report generator, and the diagnostics quoted below |
@@ -117,9 +117,10 @@ those numbers have not been re-measured with them.
 - **Reads.** zarr-python issues one `get` per chunk, with up to `async.concurrency` in flight.
   The store collects every `get` from the same event-loop tick and resolves them with one Lance
   `take`. By default a key-to-row map is built when the store opens, the same way Icechunk
-  loads its manifest. With `key_lookup="index"` nothing is read at open: each batch is one
-  `key IN (...)` filter, answered by a BTREE on `key` (`create_key_index()`), so a read costs
-  the same whether the table holds ten thousand keys or ten million.
+  loads its manifest. With `key_lookup="index"` nothing is read at open: each batch finds
+  its rows with one `key IN (...)` filter, answered by a BTREE on `key` (`create_key_index()`), then
+  fetches the values by row ID, so a read costs about the same whether the table holds ten thousand
+  keys or ten million.
 - **Byte ranges.** With a binary value column, the store reads the value and slices it. With a
   Blob V2 value column, every read is a blob byte range. When the store opens, it opens one
   `BlobFile` handle per row from the blob descriptors in a single read. Each handle knows its
@@ -131,9 +132,8 @@ those numbers have not been re-measured with them.
 - **Snapshots.** `tag(name)` tags the current version. `LanceStore(uri, version="name")` opens it
   read-only.
 
-Test status: `pytest tests` gives 257 passed and 52 skipped; the conformance suite runs for
-both value encodings and both key lookups. The skipped tests cover optional
-synchronous store methods that zarr-python does not require.
+The conformance suite in `tests` runs for both value encodings and both key lookups. The tests it
+skips cover optional synchronous store methods that zarr-python does not require.
 
 ## `LanceTensorStore`: the Zarr API without Zarr chunks
 
@@ -807,7 +807,9 @@ the array. Enterprise reads MinIO through the same proxy; "cold" restarts the pl
 empty caches, "warm" is a new client process after a cold one. Every read was checked against the
 bytes written. The 10-million-chunk array was built for Lance only: Icechunk writes one object per
 chunk, and the 1-million-chunk repository already took 17 minutes and 1,001,129 objects to write
-on this rig ([results/build_manifest_scale.json](results/build_manifest_scale.json)).
+on this rig ([results/build_manifest_scale.json](results/build_manifest_scale.json)). The Lance BTREE
+rows were measured when one query returned keys and values together; `LanceStore` now looks up the
+keys first and fetches the values by row ID, which has not been re-measured here.
 
 **The first chunk from a new process**: seconds, object-store requests, MB
 ([results/manifest_scale.json](results/manifest_scale.json), [10M](results/manifest_scale_10m.json),
