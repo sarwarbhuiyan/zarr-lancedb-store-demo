@@ -516,12 +516,13 @@ the in-Lance `lance_small` table run in the same session for contrast
 | `lance_small`, bytes in Lance | 128 patches | 3.95 s | 0.42 s | 0.35 s | 3.52 s |
 | `lance_small`, bytes in Lance | one full date | 0.55 s | 0.11 s | 0.10 s | 0.20 s |
 
-- **Referenced bytes get no cache.** Cold, disk-warm and memory-warm reads take the same time,
-  because blob byte ranges go through the query node's blob route, not the plan executor.
+- **Referenced bytes get no cache.** Cold, disk-warm and memory-warm reads take the same time. On this
+  release blob byte ranges go through the query node's blob route, not the plan executor; from v1.13
+  they go through the plan executor, which still does not cache external references.
 - **Each range cost more than a direct read.** A request did a descriptor take and then the
   object read, so sequential reads such as the patches, two per window for shards, take about twice
-  as long as direct. Cached blob ranges (ENT-3108) and batched ones (ENT-3100) would cover
-  referenced data too.
+  as long as direct. The batched ranges shipped in v1.13 (ENT-3100) cover referenced data too; the
+  caching shipped with them (ENT-3108) does not.
 - **Opening was slow for many rows.** Opening a remote handle for each of `lance_ref_small`'s 3,074
   rows took about 18 s. Opening is outside the timings above, and no results file for it is committed.
 
