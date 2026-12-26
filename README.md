@@ -108,7 +108,7 @@ those numbers have not been re-measured with them.
 | [bench/](bench/) | Layout builder, read workloads, report generator, and the diagnostics quoted below |
 | [bench/manifest_scale.py](bench/manifest_scale.py) | One chunk out of 10 thousand to 10 million: Icechunk manifests, split or not, against Lance key lookups |
 | [scripts/](scripts/) | MinIO and toxiproxy up and down, LanceDB Enterprise over the MinIO bucket or an S3 bucket, and a latency proxy that counts requests |
-| [results/](results/) | Raw JSON and text output behind every number in this README |
+| [results/](results/) | Raw JSON and text output behind the numbers in this README, except where a table says no results file is committed |
 
 ## How `LanceStore` maps Zarr onto Lance
 
@@ -999,7 +999,7 @@ uv run python run_enterprise.py --layouts ent_ref_small lance_ref_small --tag _r
 # real S3, from an instance in the bucket's region (credentials from the environment or instance role)
 export S3_ENDPOINT= S3_DIRECT= S3_PROXY= S3_BUCKET=<bucket> S3_REGION=<region> S3_PREFIX=zarr-bench/
 export ROOT_URI=s3://<bucket>/zarr-bench LANCEDB_CLI_TAG=v1.14.0
-uv run python build.py --target s3 --layouts zarr_sharded lance_small lance_sharded_blob \
+uv run python build.py --target s3 --tag _aws_v114 --layouts zarr_sharded lance_small lance_sharded_blob \
   lance_ref_sharded lance_ref_shard_rows lance_ref_chunk_rows
 bash ../scripts/enterprise.sh stop            # a running server keeps its old root and version
 bash ../scripts/enterprise.sh start
