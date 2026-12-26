@@ -1,12 +1,17 @@
 # Zarr store backed by Lance
 
-This repo tests how far a Zarr store backed by Lance gets with features that exist today
-(pylance 13.0.0, LanceDB 0.40.0, zarr-python 3.4.1, Icechunk 2.3.0). It started from a design
-drafted in a conversation about a Zarr store to lancedb.
+This repo tests how far a Zarr store backed by Lance gets with features that exist today. It
+started from a design drafted in a conversation about a Zarr store to lancedb.
 
-Everything below ran on one Mac (Apple silicon). The object-store numbers come from MinIO in
-Docker with injected latency, not from S3. The caveats section says what that does and does
-not show.
+Except where a section says otherwise, the numbers below come from one Mac (Apple silicon), and the
+object-store numbers from MinIO in Docker with injected latency, not from S3. The exceptions are in
+[Real S3 in region, through v1.14.0](#real-s3-in-region-through-v1140): the sharded and referenced
+layouts and the demo app's region ran on an EC2 instance against S3 in the same region, and the demo
+app's region is real data. The caveats section says what each setup does and does not show.
+
+The MinIO-rig and older Enterprise numbers were measured with pylance 13.0.0 and LanceDB 0.40.0
+(zarr-python 3.4.1, Icechunk 2.3.0). The project now locks pylance 14.0.3 and LanceDB 0.42.0b20, and
+those numbers have not been re-measured with them.
 
 ## Findings
 
@@ -102,7 +107,7 @@ not show.
 | [demo/reference_zarr.py](demo/reference_zarr.py) | An existing plain Zarr store served through `LanceStore` by reference, plus re-indexing after an append |
 | [bench/](bench/) | Layout builder, read workloads, report generator, and the diagnostics quoted below |
 | [bench/manifest_scale.py](bench/manifest_scale.py) | One chunk out of 10 thousand to 10 million: Icechunk manifests, split or not, against Lance key lookups |
-| [scripts/](scripts/) | MinIO and toxiproxy up and down, LanceDB Enterprise over the MinIO bucket, and a latency proxy that counts requests |
+| [scripts/](scripts/) | MinIO and toxiproxy up and down, LanceDB Enterprise over the MinIO bucket or an S3 bucket, and a latency proxy that counts requests |
 | [results/](results/) | Raw JSON and text output behind every number in this README |
 
 ## How `LanceStore` maps Zarr onto Lance
@@ -941,9 +946,11 @@ hold. No issue exists for this yet.
 
 ## Caveats
 
-- The data is synthetic. Real reflectance and real embeddings compress differently.
-- One machine, MinIO in Docker, injected latency, and a 200 MB/s bandwidth ceiling. This is not
-  an S3 measurement.
+- The data is synthetic everywhere except the demo app's region, which holds real Sentinel-2 and
+  TESSERA data. Real reflectance and real embeddings compress differently.
+- The MinIO rig is one machine, MinIO in Docker, injected latency, and a 200 MB/s bandwidth ceiling.
+  Its numbers are not S3 measurements. Only the results under "Real S3 in region, through v1.14.0",
+  the demo app's region included, were measured on S3, from one instance in the bucket's region.
 - Reads only, one client. No concurrent writers, no commit conflicts, no compaction.
 - `LanceTensorStore` is read-only and stores chips uncompressed.
 - The Enterprise runs put the client, query node and plan executor on one machine, so no network
@@ -994,10 +1001,12 @@ export S3_ENDPOINT= S3_DIRECT= S3_PROXY= S3_BUCKET=<bucket> S3_REGION=<region> S
 export ROOT_URI=s3://<bucket>/zarr-bench LANCEDB_CLI_TAG=v1.14.0
 uv run python build.py --target s3 --layouts zarr_sharded lance_small lance_sharded_blob \
   lance_ref_sharded lance_ref_shard_rows lance_ref_chunk_rows
+bash ../scripts/enterprise.sh stop            # a running server keeps its old root and version
 bash ../scripts/enterprise.sh start
 uv run python run_enterprise.py --concurrency 64 --repeats 2 --tag _aws_v114 --layouts \
   ent_small ent_sharded_blob ent_ref_sharded ent_ref_shard_rows ent_ref_chunk_rows \
   lance_small lance_sharded_blob lance_ref_sharded lance_ref_shard_rows lance_ref_chunk_rows zarr_sharded
+bash ../scripts/enterprise.sh stop
 unset S3_ENDPOINT S3_DIRECT S3_PROXY S3_BUCKET S3_REGION S3_PREFIX ROOT_URI LANCEDB_CLI_TAG  # back to MinIO
 
 # millions of chunks: Icechunk manifests against Lance key lookups (the 1M Icechunk build takes ~17 min)
@@ -1024,7 +1033,8 @@ bash ../scripts/s3_down.sh
   store Blosc-compressed chips in a binary column, or use a Lance per-value codec for
   fixed-size lists once #5021 lands.
 - File the `read_blob_ranges` descriptor issue on lance-format/lance.
-- Repeat with real Sentinel-2 tiles and real TESSERA embeddings.
+- Repeat the layout comparisons with real Sentinel-2 tiles and real TESSERA embeddings; so far only
+  the demo app's region uses real data.
 - Add a write path to the tensor view, so Zarr writes land as tensor rows.
 - Re-measure the Blob V2 and reference tables through Enterprise with the batched `LanceDBStore`
   (lancedb 0.42), and re-run the cold Enterprise passes on S3 with `--disk-cache-page-size 1048576`.

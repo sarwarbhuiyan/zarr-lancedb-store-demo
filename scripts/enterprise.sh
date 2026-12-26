@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# LanceDB Enterprise (the `lancedb` CLI binary) over the benchmark's MinIO bucket:
-#   qn  `lancedb server` with root s3://bench, external-Agent mode with no Agent started,
+# LanceDB Enterprise (the `lancedb` CLI binary) over the benchmark's MinIO bucket, or an AWS S3 bucket:
+#   qn  `lancedb server` with root $ROOT_URI (default s3://bench), external-Agent mode with no Agent started,
 #       so nothing compacts, indexes or rewrites the benchmark tables
 #   pe  `lancedb pe`, one plan executor with an explicit memory and disk page cache
-# Both read MinIO through the toxiproxy latency proxy, so a cache miss pays the
+# By default both read MinIO through the toxiproxy latency proxy, so a cache miss pays the
 # injected round trip and a cache hit does not.
 #
 # Usage: scripts/enterprise.sh start|stop|status|restart-pe [--cold]|logs [qn|pe]|wipe
+#   start               does nothing to processes already running; stop first to change settings
 #   restart-pe --cold   restart the PE with its memory and disk cache emptied
 # Config: environment variables below. Needs ~/dev/lancedb-cli-helpers for the binary
 # and its process helpers, and scripts/s3_up.sh running.
@@ -14,15 +15,18 @@ set -euo pipefail
 
 LCLI_HELPERS="${LCLI_HELPERS:-$HOME/dev/lancedb-cli-helpers}"
 DEMO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SETTINGS="${RUN_DIR:-$DEMO_ROOT/runs/enterprise}/settings.env"
-# restart-pe reuses the settings the processes were started with, so a PE restarted from
-# another shell keeps the same endpoint and cache sizes.
-if [[ "${1:-}" != "start" && -f "$SETTINGS" ]]; then
+: "${RUN_DIR:=$DEMO_ROOT/runs/enterprise}"
+SETTINGS="$RUN_DIR/settings.env"
+# shellcheck source=/dev/null
+source "$LCLI_HELPERS/lib/common.sh"
+
+# Only a start from stopped takes new settings. Everything else reuses the ones the processes were
+# started with, so a PE restarted from another shell keeps the same binary, root, endpoint and caches.
+if [[ -f "$SETTINGS" ]] && { [[ "${1:-}" != "start" ]] || proc_running qn || proc_running pe; }; then
   # shellcheck source=/dev/null
   source "$SETTINGS"
 fi
 : "${LANCEDB_CLI_TAG:=release-2026-10-06.ffb7c5b7fb.verified}"
-: "${RUN_DIR:=$DEMO_ROOT/runs/enterprise}"
 : "${QN_REST_PORT:=47410}"
 : "${QN_SQL_PORT:=47411}"
 : "${QN_MGMT_PORT:=47412}"
@@ -37,9 +41,6 @@ fi
 : "${PE_DISK_CACHE:=on}"                             # on | off
 : "${EXTRA_QN_ARGS:=}"                               # e.g. --weak-read-consistency-interval-seconds 60
 : "${EXTRA_PE_ARGS:=}"
-
-# shellcheck source=/dev/null
-source "$LCLI_HELPERS/lib/common.sh"
 
 if [[ -n "$S3_ENDPOINT" ]]; then
   export AWS_ENDPOINT="$S3_ENDPOINT" AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin
@@ -89,7 +90,8 @@ BIN="$(resolve_cli "$LANCEDB_CLI_TAG")"
 case "${1:-}" in
   start)
     mkdir -p "$RUN_DIR"
-    for v in S3_ENDPOINT S3_REGION PE_MEMORY_CACHE_BYTES PE_DISK_CACHE_BYTES PE_DISK_CACHE EXTRA_QN_ARGS EXTRA_PE_ARGS; do
+    for v in LANCEDB_CLI_TAG ROOT_URI S3_ENDPOINT S3_REGION QN_REST_PORT QN_SQL_PORT QN_MGMT_PORT QN_METRICS_PORT PE_PORT \
+      PE_MEMORY_CACHE_BYTES PE_DISK_CACHE_BYTES PE_DISK_CACHE EXTRA_QN_ARGS EXTRA_PE_ARGS; do
       printf '%s=%q\n' "$v" "${!v}"
     done >"$SETTINGS"
     start_qn
