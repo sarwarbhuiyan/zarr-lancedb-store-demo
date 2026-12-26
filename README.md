@@ -108,7 +108,7 @@ those numbers have not been re-measured with them.
 | [bench/](bench/) | Layout builder, read workloads, report generator, and the diagnostics quoted below |
 | [bench/manifest_scale.py](bench/manifest_scale.py) | One chunk out of 10 thousand to 10 million: Icechunk manifests, split or not, against Lance key lookups |
 | [scripts/](scripts/) | MinIO and toxiproxy up and down, LanceDB Enterprise over the MinIO bucket or an S3 bucket, and a latency proxy that counts requests |
-| [results/](results/) | Raw JSON and text output behind the numbers in this README, except where a table says no results file is committed |
+| [results/](results/) | Raw JSON and text output behind the measurements in this README, except where the text says no results file is committed |
 
 ## How `LanceStore` maps Zarr onto Lance
 
@@ -220,7 +220,8 @@ Lance calls, which issue their own HTTP requests. Those are counted separately b
 | lance_sharded_blob | 0.28 s · 699 gets · 193 MB | 0.19 s · 290 gets · 36 MB | 0.03 s · 7 gets · 18 MB |
 | lance_tensor | 0.13 s · 1359 gets · 156 MB | 0.12 s · 284 gets · 32 MB | 0.03 s · 259 gets · 29 MB |
 
-Local timings moved by up to about a third between runs, so treat smaller differences as noise.
+Local timings moved by up to about a third between runs, so treat smaller differences as noise (no
+results file for the repeat runs is committed).
 The tensor view is clearly fastest on the AOIs and level with small-chunk Lance on the other two
 workloads. Its chunks are raw tensors, so there is no Blosc decoding step; how much of the gap
 that explains was not measured separately. Small-chunk Lance is faster than Icechunk and close
@@ -347,15 +348,16 @@ from MinIO by the client with no Enterprise in the path.
 
 Under the server's default strong consistency, a request against a table's latest version first
 asks object storage whether a newer version exists. With a warm cache that check is most of a
-read's latency ([bench/diag_enterprise_take.py](bench/diag_enterprise_take.py)):
+read's latency ([bench/diag_enterprise_take.py](bench/diag_enterprise_take.py)). No results file for
+this table is committed:
 
 | Warm take | Unpinned, strong consistency | `--weak-read-consistency-interval-seconds 600` | Pinned version, strong consistency |
 |---|---|---|---|
 | 1 row | 25.7 ms | 2.5 ms | 2.1 ms |
 | 64 rows | 41.9 ms | 15.8 ms | 17.4 ms |
 
-The stores pin a version when they open, as a Zarr snapshot reader would anyway, so the table
-above was measured that way.
+The stores pin a version when they open, as a Zarr snapshot reader would anyway, so the cache table
+in the previous section was measured that way.
 
 ### The disk cache splits cold reads into 32 KiB requests
 
@@ -379,7 +381,9 @@ disk tier, as the memory tier already does, would fix it without the extra bytes
 [bench/run_enterprise_writes.py](bench/run_enterprise_writes.py) writes the whole cube with
 64 × 64 chunks, committing after each of the 12 dates. With 4 writers, writer i takes dates i,
 i + 4 and i + 8 in its own process. Every path writes through the latency proxy, and every run is
-read back and compared with the cube.
+read back and compared with the cube. Times are from
+[results/run_enterprise_writes.log](results/run_enterprise_writes.log); no results file for the Lance
+version counts is committed.
 
 | Path | 1 writer | 4 writers | Median commit, 1 writer | Lance versions after |
 |---|---|---|---|---|
@@ -412,7 +416,7 @@ A REST take on a Blob V2 column returns the blob descriptors, not the bytes. Byt
 remote `BlobFile.read_range`. Each request serves one range of one row on the query node: a
 descriptor take, then a read from object storage, with no plan executor and so no page cache.
 Repeated 2 KB and 64 KB range reads took 46 ms each, the same as the first, against 2.1 ms for a
-warm pinned take of a binary row. The SDK's remote `fetch_blob_ranges`, which would batch ranges,
+warm pinned take of a binary row (no results file for these timings is committed). The SDK's remote `fetch_blob_ranges`, which would batch ranges,
 raises "not supported". So sharded Zarr in a blob column reads through Enterprise one range at a
 time at storage latency; the binary and tensor tables use the cached take path. Batching is filed
 as ENT-3100 and caching as ENT-3108.
@@ -519,7 +523,7 @@ the in-Lance `lance_small` table run in the same session for contrast
   as long as direct. Cached blob ranges (ENT-3108) and batched ones (ENT-3100) would cover
   referenced data too.
 - **Opening was slow for many rows.** Opening a remote handle for each of `lance_ref_small`'s 3,074
-  rows took about 18 s. Opening is outside the timings above.
+  rows took about 18 s. Opening is outside the timings above, and no results file for it is committed.
 
 ### Is Blob V2 cached through Enterprise, when the bytes are stored in Lance?
 
@@ -847,7 +851,8 @@ What the numbers say:
   process on this rig: the first chunk takes 12 to 25 requests through Lance against Icechunk's
   7 or 8, most of them opening the dataset, the index and the data files, so at 20 ms a request
   the BTREE path costs about 0.3 s. Lance's own counters
-  report 3 requests to resolve `zarr.json` and 2 per chunk; the rest are file opens.
+  report 3 requests to resolve `zarr.json` and 2 per chunk (no results file for these counters is
+  committed); the rest are file opens.
 - **A point lookup reads a whole BTREE page.** Pages hold 4,096 keys, about 100 KB, so 100
   scattered chunks read about 10 MB of index pages. That cost follows the number of lookups, not
   the size of the array.
@@ -867,7 +872,7 @@ What the numbers say:
 Two changes in the stores came out of this. `LanceStore` opens its dataset once instead of twice,
 and a read-only `LanceDBStore` no longer lists the database's tables to check that its table
 exists. The query node answers that listing from object storage, and dropping it cut a warm open
-from 18 requests to 8.
+from 18 requests to 8 (no results file for the earlier count is committed).
 
 The chunks here are 1 KB so that 10 million fit on a laptop, which makes every chunk read pure
 latency and flatters layouts that pack chunks into few objects; real chunks are hundreds of times
@@ -942,7 +947,8 @@ hold. No issue exists for this yet.
   64 KB range from a 210 MB object in about 22 ms against 2 to 3 ms for small objects, which is
   what slowed those reads. On MinIO, Lance's requests run in parallel, and the thread split
   changed the small-chunk and tensor workloads by under 5%, so it was removed. The moto results
-  are kept as `results/run_s3_moto_*_INVALID.json`.
+  are kept as `results/run_s3_moto_*_INVALID.json`. No results file for the moto range timings or the
+  thread-split comparison is committed.
 
 ## Caveats
 
