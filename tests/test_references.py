@@ -6,7 +6,7 @@ import lance
 import numpy as np
 import pytest
 import zarr
-from zarr.codecs import BloscCodec
+from zarr.codecs import BloscCodec, BytesCodec, GzipCodec, ShardingCodec, TransposeCodec
 
 from lance_zarr import LanceStore
 from lance_zarr.references import SourceChangedError, reference_zarr, update_references
@@ -98,6 +98,40 @@ def test_consolidated_source(tmp_path: Path, offsets: str) -> None:
         zarr.consolidate_metadata(src_store, path=path)
     update_references(src_store, str(table))
     check()
+
+
+OUTER_CODECS = {"before": {"filters": [TransposeCodec(order=(1, 0))], "compressors": None},
+                "after": {"filters": None, "compressors": [GzipCodec()]}}
+
+
+def _outer_codec_array(root: Path, outer: str) -> np.ndarray:
+    data = np.arange(64 * 64, dtype="uint16").reshape(64, 64)
+    zarr.open_group(zarr.storage.LocalStore(root), mode="a").create_array(
+        "outer", shape=data.shape, chunks=(32, 32), dtype="uint16",
+        serializer=ShardingCodec(chunk_shape=(16, 16), codecs=[BytesCodec()]), **OUTER_CODECS[outer])[:] = data
+    return data
+
+
+@pytest.mark.filterwarnings("ignore:Combining a `sharding_indexed` codec")
+@pytest.mark.parametrize("outer", OUTER_CODECS)
+def test_codecs_outside_sharding(source: Path, tmp_path: Path, outer: str) -> None:
+    src = zarr.storage.LocalStore(source)
+    for offsets in ("per_chunk", "per_shard"):
+        reference_zarr(src, source.as_uri(), str(tmp_path / f"grown_{offsets}.lance"), offsets=offsets)
+    data = _outer_codec_array(source, outer)
+
+    reference_zarr(src, source.as_uri(), str(tmp_path / "none.lance"), offsets="none")
+    group = zarr.open_group(LanceStore(str(tmp_path / "none.lance"), read_only=True), mode="r")
+    np.testing.assert_array_equal(group["outer"][:], data)
+
+    for offsets in ("per_chunk", "per_shard"):
+        with pytest.raises(ValueError, match="'outer'"):
+            reference_zarr(src, source.as_uri(), str(tmp_path / f"new_{offsets}.lance"), offsets=offsets)
+        assert not (tmp_path / f"new_{offsets}.lance").exists()
+        grown = tmp_path / f"grown_{offsets}.lance"
+        with pytest.raises(ValueError, match="'outer'"):
+            update_references(src, str(grown))
+        assert lance.dataset(str(grown)).version == 1
 
 
 def test_update_refuses_in_place_rewrite(source: Path, tmp_path: Path) -> None:

@@ -580,7 +580,9 @@ base registered on the table, here an S3 path apart from the server's root, and 
 [lance_zarr/references.py](lance_zarr/references.py) builds a reference table from any Zarr v3
 store (`reference_zarr`) and brings it up to date after the store grows (`update_references`).
 Metadata documents are copied inline; everything else is a Blob V2 external reference. The
-`offsets` flag decides how much of each shard's layout goes into the table:
+`offsets` flag decides how much of each shard's layout goes into the table. `"per_shard"` and
+`"per_chunk"` need sharding to be a sharded array's only codec: with a codec before or after it, such
+as a transpose or whole-shard compression, they raise `ValueError`, and only `"none"` works:
 
 | `offsets` | Rows | What a sharded read does |
 |---|---|---|

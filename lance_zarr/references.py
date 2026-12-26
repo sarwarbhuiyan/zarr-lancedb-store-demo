@@ -32,7 +32,7 @@ import asyncio
 import json
 import math
 import struct
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Literal
 
 import lance
@@ -80,20 +80,24 @@ def _is_metadata(key: str) -> bool:
     return key.rsplit("/", 1)[-1] in _METADATA_SUFFIXES
 
 
-def _sharding_codec(meta: dict) -> dict | None:
-    """The configuration of an array's sharding codec; None for unsharded arrays and groups."""
-    return next((c["configuration"] for c in meta.get("codecs", []) if c["name"] == "sharding_indexed"), None)
+def _sharding_codec(path: str, meta: dict) -> dict | None:
+    """The configuration of an array's sharding codec; None for unsharded arrays and groups.
+
+    Raises ValueError when other codecs surround it: chunk offsets then do not describe the stored object.
+    """
+    codecs = meta.get("codecs", [])
+    cfg = next((c["configuration"] for c in codecs if c["name"] == "sharding_indexed"), None)
+    if cfg is not None and len(codecs) > 1:
+        raise ValueError(f"array {path or '/'!r} has codecs outside its sharding codec "
+                         f"({[c['name'] for c in codecs]}): only offsets=\"none\" can reference it")
+    return cfg
 
 
-def _unshard(meta: dict) -> dict:
-    """A `zarr.json` document with every sharded array it describes, consolidated ones too, as unsharded."""
-    cfg = _sharding_codec(meta)
-    if cfg is not None:
-        meta["chunk_grid"]["configuration"]["chunk_shape"] = cfg["chunk_shape"]
-        meta["codecs"] = cfg["codecs"]
-    for entry in ((meta.get("consolidated_metadata") or {}).get("metadata") or {}).values():
-        _unshard(entry)
-    return meta
+def _documents(path: str, meta: dict) -> Iterator[tuple[str, dict]]:
+    """(node path, metadata) of a `zarr.json` document and of every node consolidated in it."""
+    yield path, meta
+    for name, entry in ((meta.get("consolidated_metadata") or {}).get("metadata") or {}).items():
+        yield from _documents(f"{path}/{name}" if path else name, entry)
 
 
 class _Sharding:
@@ -151,16 +155,21 @@ def _rows(source: Store, root_uri: str, objects: Mapping[str, int], offsets: Off
     meta_bytes = dict(zip(meta_keys, sync(_read_all(source, [(k, None) for k in meta_keys]))))
     sharded: list[_Sharding] = []
     for key, data in meta_bytes.items():
-        if key.endswith("zarr.json"):
-            meta = json.loads(data)
-            cfg = _sharding_codec(meta)
+        if offsets != "none" and key.endswith("zarr.json"):
+            path, meta = key[: -len("zarr.json")].rstrip("/"), json.loads(data)
+            cfg = _sharding_codec(path, meta)
             if cfg is not None:
-                sharded.append(_Sharding(key[: -len("zarr.json")].rstrip("/"), meta, cfg))
+                sharded.append(_Sharding(path, meta, cfg))
+            for node, doc in _documents(path, meta):
+                cfg = _sharding_codec(node, doc)
+                if cfg is not None and offsets == "per_chunk":
+                    doc["chunk_grid"]["configuration"]["chunk_shape"] = cfg["chunk_shape"]
+                    doc["codecs"] = cfg["codecs"]
             if offsets == "per_chunk":
-                meta_bytes[key] = json.dumps(_unshard(meta), indent=2).encode()
+                meta_bytes[key] = json.dumps(meta, indent=2).encode()
     shard_of = {k: s for k in objects if not _is_metadata(k) for s in sharded if s.owns(k)}
     indexes: dict[str, bytes] = {}
-    if offsets != "none" and shard_of:
+    if shard_of:
         keys = list(shard_of)
         found = sync(_read_all(source, [(k, shard_of[k].index_request()) for k in keys]))
         indexes = {k: v for k, v in zip(keys, found) if v is not None}
@@ -203,7 +212,8 @@ def reference_zarr(source: Store, root_uri: str, table_uri: str, *, offsets: Off
     `source` reads the Zarr objects (metadata, and shard indexes for the offset modes); `root_uri` is
     the same store's root as Lance should reference it (`s3://bucket/prefix`, `file:///path`).
     `objects` (key -> size) skips listing the source when the caller already has a listing.
-    `offsets="per_chunk"` or `"per_shard"` requires an append-only source; see the module caveat.
+    `offsets="per_chunk"` or `"per_shard"` requires an append-only source; see the module caveat. Both
+    raise ValueError for an array with codecs before or after its sharding codec.
     """
     if offsets not in OFFSET_MODES:
         raise ValueError(f"offsets must be one of {OFFSET_MODES}")
