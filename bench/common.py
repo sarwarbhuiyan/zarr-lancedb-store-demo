@@ -161,8 +161,10 @@ LAYOUTS = {
 # Reference layouts copy no chunk bytes: each row points at an object of this plain Zarr layout,
 # which must be built first, with this lance_zarr.references offsets mode.
 REFERENCED = {"lance_ref_small": "zarr_small", "lance_ref_sharded": "zarr_sharded",
-              "lance_ref_chunk_rows": "zarr_sharded", "lance_ref_shard_rows": "zarr_sharded"}
-REFERENCE_OFFSETS = {"lance_ref_chunk_rows": "per_chunk", "lance_ref_shard_rows": "per_shard"}
+              "lance_ref_chunk_rows": "zarr_sharded", "lance_ref_shard_rows": "zarr_sharded",
+              "lance_ref_ee": "zarr_ee"}  # zarr_ee: the real region of bench/real_region.py
+REFERENCE_OFFSETS = {"lance_ref_chunk_rows": "per_chunk", "lance_ref_shard_rows": "per_shard",
+                     "lance_ref_ee": "per_shard"}
 
 
 # The same Lance tables read through LanceDB Enterprise (scripts/enterprise.sh) instead of

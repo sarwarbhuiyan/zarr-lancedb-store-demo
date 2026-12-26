@@ -65,6 +65,13 @@ not show.
   6.44 s for the same sharded Zarr read directly.
 - **The 20 ms MinIO rig matched in-region S3.** Direct reads of the sequential patches on real S3
   came within 4% of the rig for every sharded and referenced layout.
+- **For a real region, references in place of a copy save the whole second copy but give up the
+  cache.** The Earth Embeddings demo app's 3,775 km² over 5 years is 23.3 GB of Zarr shards on S3. A
+  `"per_shard"` reference table over them is 2.35 MB, where the app's copy in Lance is another
+  23.3 GB. Uncached, the references were the fastest way to read the app's evidence windows: 28.8 s
+  direct and 35.8 s through v1.14, against 41.5 s for the Zarr and 40.0 s for the Lance copy. Warm
+  through v1.14 the copy took 6.5 s, 5.5 times faster. Cold it took 159 s with the plan executor's
+  default 32 KiB disk-cache pages and 42 s with 1 MiB pages.
 - **Finding one chunk in a 10-million-chunk array does not need the whole key list.** Icechunk
   reads an array's whole manifest before its first chunk unless the manifest is split: 18.5 MB
   at 1 million chunks here, about 18 bytes per chunk. `LanceStore(key_lookup="index")` answers
@@ -657,9 +664,101 @@ access pattern, not the store; the MinIO tables above have them.
   chunks stay faster in a `large_binary` column.
 - **Cold reads of data stored in Lance are much slower through Enterprise on S3.** `lance_small` took
   10.03 s for the cold AOIs against 1.52 s direct; on the rig, release 2026-10-06 took 3.35 s against
-  1.28 s. The 32 KiB disk-cache pages described above are the likely cause, but the v1.14 plan
-  executor exposes no request counts to confirm it. The next measurement is a cold pass with
-  `--disk-cache-page-size 1048576`.
+  1.28 s. The 32 KiB disk-cache pages described above are the likely cause: on the demo app's region
+  below, 1 MiB pages cut a cold pass from 159 s to 42 s. This table was not rerun with 1 MiB pages.
+
+### The demo app's region: 3,775 km² over 5 years, referenced or copied
+
+The Earth Embeddings demo app keeps its rasters in a Lance table of Zarr keys: a 61.44 km square in
+UTM zone 20S near Buritis, Rondônia, at 10 m, for 2018, 2019, 2021, 2023 and 2025. The app's own
+download scripts (not in this repo) rebuilt that table on the instance above, and
+[bench/real_region.py](bench/real_region.py) put it on S3 three ways, read by the same server and
+SDK:
+
+- `zarr_ee`: plain Zarr v3, the app's chunks inside shards of 8 × 8 chunks.
+- `lance_ref_ee`: a `"per_shard"` reference table over `zarr_ee`, with Blob V2 external references
+  under a registered base.
+- `lance_ee`: the app's table copied as is, one row per chunk in a binary column. Read directly, it
+  finds keys the way the app does, with `key_lookup="index"`: one `key IN (...)` query per batch,
+  answered by the table's BTREE on `key`. Through Enterprise, `LanceDBStore` scans the keys and row
+  IDs once when it opens, outside the timing, so every timed read is a take by row ID and touches
+  no index.
+
+| Array | Shape | Chunk | Shard in `zarr_ee` |
+|---|---|---|---|
+| `tessera/embeddings`, int8 | 5 × 6,144 × 6,144 × 128 | 64 × 64 px | 512 × 512 px |
+| `tessera/scales`, float32 | 5 × 6,144 × 6,144 | 64 × 64 px | 512 × 512 px |
+| `sentinel2/rgb`, uint8 | 5 × 6,144 × 6,144 × 3 | 128 × 128 px | 1,024 × 1,024 px |
+| `worldcover/class`, uint8 | 6,144 × 6,144 | 256 × 256 px | 2,048 × 2,048 px |
+
+| Layout | Objects on S3 | Size |
+|---|---|---|
+| `zarr_ee` | 1,643 | 23.28 GB |
+| `lance_ref_ee` | 3 | 2.35 MB |
+| `lance_ee` | 168 | 23.29 GB |
+
+The workloads follow the app:
+
+- **Evidence, 20 hits**: for each hit in turn, a 256 × 256 px window of true colour, embeddings
+  and scales for each of the 5 years, then land cover. 320 array reads, one after another.
+- **Heatmap**: embeddings and scales for a 1,024 × 1,024 px window of one year.
+- **Basemap**: one year of true colour at every 6th pixel, which touches all 2,304 chunks of the
+  year.
+
+Concurrency 64, median of 2. The first pass of every layout was checked against the app's table
+([results/real_region_c64_aws_v114.json](results/real_region_c64_aws_v114.json)). Cold, Disk and
+Memory are through v1.14; Direct reads the same layout from S3 without the server.
+
+| Layout | Workload | Cold | Disk | Memory | Direct |
+|---|---|---|---|---|---|
+| `zarr_ee` | Evidence | – | – | – | 41.48 s |
+| `zarr_ee` | Heatmap | – | – | – | 0.47 s |
+| `zarr_ee` | Basemap | – | – | – | 0.55 s |
+| `lance_ref_ee` | Evidence | 35.32 s | 35.95 s | 35.78 s | 28.79 s |
+| `lance_ref_ee` | Heatmap | 1.15 s | 1.00 s | 0.73 s | 0.37 s |
+| `lance_ref_ee` | Basemap | 0.69 s | 0.68 s | 0.63 s | 0.67 s |
+| `lance_ee` | Evidence | 158.97 s | 8.06 s | 6.47 s | 40.02 s |
+| `lance_ee` | Heatmap | 14.47 s | 0.63 s | 0.37 s | 1.24 s |
+| `lance_ee` | Basemap | 10.49 s | 1.15 s | 0.92 s | 8.25 s |
+
+- **The reference table removes the second copy.** 2.35 MB of references stand in for 23.29 GB of
+  copied chunks, 0.01% of the pixel bytes. Keeping the Zarr and a Lance copy stores every pixel
+  twice; keeping the Zarr and the references stores it once.
+- **Uncached, the references are the fastest of the three.** The evidence windows took 28.8 s read
+  directly through the references, against 41.5 s for the Zarr itself, which reads each shard's
+  index before its chunks, and 40.0 s for the Lance copy. Through v1.14 the references took 35.3 to
+  35.9 s at every cache state: about 22 ms per read over direct, and still faster than plain Zarr.
+- **What the copy buys is the cache: about 5.5 times on repeated reads.** Warm through v1.14, the
+  copy read the evidence windows in 6.5 s from memory and 8.1 s from disk, against 35.8 s for the
+  references. External references are never cached, so this is the gap that caching external Blob
+  V2 reads would close.
+- **Cold, the copy is by far the slowest with the default 32 KiB disk-cache pages, and 1 MiB pages
+  fix most of it.** The first evidence pass through v1.14 took 159 s, 4.5 times the references and
+  4 times reading the copy directly. The same pass with `--disk-cache-page-size 1048576` on the plan
+  executor took 42 s
+  ([results/real_region_c64_aws_v114_page1m.json](results/real_region_c64_aws_v114_page1m.json)):
+
+  | `lance_ee` through v1.14 | Cold, 32 KiB | Cold, 1 MiB | Disk, 32 KiB | Disk, 1 MiB | Memory, 32 KiB | Memory, 1 MiB |
+  |---|---|---|---|---|---|---|
+  | Evidence | 158.97 s | 42.15 s | 8.06 s | 8.55 s | 6.47 s | 6.20 s |
+  | Heatmap | 14.47 s | 1.67 s | 0.63 s | 0.78 s | 0.37 s | 0.37 s |
+  | Basemap | 10.49 s | 2.25 s | 1.15 s | 1.60 s | 0.92 s | 0.91 s |
+
+  Cold reads got 3.8 to 8.6 times faster, warm disk reads 0.15 to 0.5 s slower (each hit reads a
+  whole 1 MiB page from local disk), and memory reads did not change. That confirms the 32 KiB
+  disk-cache split described above as the cause, on real S3, without the request counts the v1.14
+  plan executor cannot give. Even at 1 MiB the cold evidence pass was about 20% slower than the
+  uncached references (35.3 s), so a cache for external references has to fetch misses in wide
+  reads, or the first read of referenced data becomes slower than it is uncached today.
+- **Key-index lookups are slow for whole-year reads without the server.** Read directly with the
+  app's `key IN (...)` lookups, the Lance copy took 8.25 s for the basemap's 2,304 chunks, against
+  0.55 s for the 36 Zarr shards that hold them and 0.67 s through the references. Through v1.14,
+  with row-ID takes and a warm cache, the copy took 0.92 s. The direct column for `lance_ee` uses
+  different lookups from the Enterprise columns, so the two do not isolate the cache.
+
+To rerun: `python bench/real_region.py export <app arrays.lance>`, copy the app's table to the
+`lance_ee` location with `aws s3 sync`, then `python bench/real_region.py refs` and
+`python bench/real_region.py run --truth <app arrays.lance>`.
 
 ## Millions of chunks: reading one without the whole manifest
 
